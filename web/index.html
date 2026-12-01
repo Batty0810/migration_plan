@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phoenix migration</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FF583C'/%3E%3Cstop offset='.55' stop-color='%23FF1A40'/%3E%3Cstop offset='1' stop-color='%239D0081'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Encode+Sans:wdth,wght@75..125,100..900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <!-- Inline icon set (Lucide idiom, 1.75 stroke). Referenced with <use href="#i-..."/>. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18 14.8c1.8.6 3 2.2 3.5 5.2"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M4.2 6.2l2.1 2.1M17.7 15.7l2.1 2.1M2.5 12h3M18.5 12h3M4.2 17.8l2.1-2.1M17.7 8.3l2.1-2.1"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M4 20h16"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 8l-4 4 4 4M6 12h10"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">
+        <img src="assets/nymbis-white.png" alt="Nymbis" class="logo">
+        <div class="side-title">
+          <span class="eyebrow">Phoenix POD</span>
+          <span class="side-name">Migration</span>
+        </div>
+      </div>
+      <nav class="side-nav" aria-label="Sections" hidden>
+        <button class="nav-item active" data-view="dashboard" aria-current="page"><svg class="ico"><use href="#i-home"/></svg><span>Dashboard</span></button>
+        <button class="nav-item" data-view="customers"><svg class="ico"><use href="#i-users"/></svg><span>Customers &amp; meetings</span></button>
+        <button class="nav-item" data-view="meetings"><svg class="ico"><use href="#i-calendar"/></svg><span>Meeting calendar</span></button>
+        <button class="nav-item" data-view="admin" hidden><svg class="ico"><use href="#i-settings"/></svg><span>Admin</span></button>
+      </nav>
+      <div class="side-foot" id="side-foot" hidden>
+        <div class="plan-stamp" id="plan-stamp"></div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu"><svg class="ico"><use href="#i-menu"/></svg></button>
+        <div class="crumbs">
+          <span class="crumb-muted">Nymbis Cloud Solutions</span>
+          <svg class="ico ico-sm crumb-sep" aria-hidden="true"><use href="#i-chevron"/></svg>
+          <h1 id="view-title">Dashboard</h1>
+        </div>
+        <div class="topbar-actions">
+          <span id="last-updated" class="topbar-note"></span>
+          <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button" hidden><svg class="ico ico-sm"><use href="#i-refresh"/></svg>Refresh</button>
+          <button id="export-btn" class="btn btn-ghost btn-sm" type="button" hidden><svg class="ico ico-sm"><use href="#i-download"/></svg>Export to Excel</button>
+          <div class="user-menu" id="user-menu" hidden>
+            <span id="user-email" class="topbar-note"></span>
+            <button id="pw-btn" class="icon-btn" type="button" aria-label="Change password" title="Change password"><svg class="ico"><use href="#i-key"/></svg></button>
+            <button id="signout-btn" class="icon-btn" type="button" aria-label="Sign out" title="Sign out"><svg class="ico"><use href="#i-logout"/></svg></button>
+          </div>
+        </div>
+      </header>
+
+      <main id="main">
+        <div id="status" class="status" role="status"></div>
+
+        <section id="gate" class="gate">
+          <div class="gate-card">
+            <span class="eyebrow">Phoenix POD migration</span>
+            <h2 id="gate-title">Sign in to continue</h2>
+            <p id="gate-text" class="muted">This dashboard is only available to approved Nymbis users.</p>
+            <button id="gate-btn" class="btn btn-primary" type="button">Sign in</button>
+          </div>
+        </section>
+
+        <!-- DASHBOARD -->
+        <section id="view-dashboard" class="view" hidden>
+          <div class="kpis" id="kpis"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Meetings against notice deadlines</h2>
+                <p class="muted">Customers by the week they must be told about their migration, and whether their meeting has happened</p>
+              </div>
+            </div>
+            <div class="legend" id="deadline-legend"></div>
+            <div id="deadline-chart" class="chart"></div>
+            <details class="as-table"><summary>Show as table</summary><div class="table-wrap" id="deadline-table"></div></details>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div><h2>Account managers</h2><p class="muted">Progress per Vox account manager. Select a name to see their customers.</p></div></div>
+            <div class="table-wrap">
+              <table class="data">
+                <thead><tr>
+                  <th>Account manager</th><th class="num">Customers</th><th class="num">Booked</th><th class="num">Held</th>
+                  <th class="num">Held %</th><th class="num">Notice overdue</th><th class="num">Next notice due</th>
+                </tr></thead>
+                <tbody id="am-rows"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div><h2>Meetings by Nymbis attendee</h2><p class="muted">How meetings are spread across the Nymbis team</p></div></div>
+              <div class="legend" id="attendee-legend"></div>
+              <div id="attendee-chart" class="chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div><h2>VM cutovers per week</h2><p class="muted" id="cutover-note">Planned VM cutovers by destination</p></div></div>
+              <div class="legend" id="cutover-legend"></div>
+              <div id="cutover-chart" class="chart"></div>
+              <details class="as-table"><summary>Show as table</summary><div class="table-wrap" id="cutover-table"></div></details>
+            </div>
+          </div>
+        </section>
+
+        <!-- CUSTOMERS -->
+        <section id="view-customers" class="view" hidden>
+          <div class="filters">
+            <label class="search"><svg class="ico ico-sm"><use href="#i-search"/></svg><input id="f-search" type="search" placeholder="Search customer, account or VM" aria-label="Search"></label>
+            <select id="f-am" aria-label="Account manager"><option value="">All account managers</option></select>
+            <select id="f-meeting" aria-label="Meeting">
+              <option value="">Any meeting state</option>
+              <option value="none">Not booked</option>
+              <option value="scheduled">Booked, not yet held</option>
+              <option value="held">Held</option>
+            </select>
+            <select id="f-urgency" aria-label="Notice deadline">
+              <option value="">Any notice deadline</option>
+              <option value="overdue">Notice overdue</option>
+              <option value="soon">Notice due in 14 days</option>
+            </select>
+            <select id="f-to" aria-label="Destination"><option value="">All destinations</option></select>
+            <select id="f-type" aria-label="Customer type"><option value="">All customer types</option></select>
+          </div>
+          <div class="filter-meta"><span id="f-count" class="muted"></span><button id="f-mine" class="chip" type="button" hidden aria-pressed="false">My customers</button><button id="f-clear" class="link-btn" type="button">Clear filters</button></div>
+          <p id="readonly-note" class="note" hidden>You have view-only access. Account managers book and update meetings.</p>
+          <div id="customer-list" class="customer-list"></div>
+          <div class="more-row"><button id="more-btn" class="btn btn-outline" type="button" hidden>Show more</button></div>
+        </section>
+
+        <!-- MEETINGS CALENDAR -->
+        <section id="view-meetings" class="view" hidden>
+          <div class="filters">
+            <select id="m-range" aria-label="Range">
+              <option value="upcoming">Upcoming</option>
+              <option value="past">Past</option>
+              <option value="all">All</option>
+            </select>
+            <select id="m-attendee" aria-label="Nymbis attendee"><option value="">All Nymbis attendees</option></select>
+            <select id="m-am" aria-label="Account manager"><option value="">All account managers</option></select>
+          </div>
+          <div id="meeting-list"></div>
+        </section>
+
+        <!-- ADMIN -->
+        <section id="view-admin" class="view" hidden>
+          <div class="card">
+            <div class="card-head"><div><h2>People with access</h2>
+              <p class="muted">Create the sign-in in Neon Auth, then add the email here. "Name in plan" links a person to their customers (Vox account manager or comms contact).</p></div></div>
+            <div class="table-wrap">
+              <table class="data">
+                <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Name in plan</th><th></th></tr></thead>
+                <tbody id="user-rows"></tbody>
+              </table>
+            </div>
+            <form id="user-form" class="inline-form">
+              <input name="email" type="email" required placeholder="name@nymbis.cloud" aria-label="Email">
+              <input name="display_name" placeholder="Full name" aria-label="Name">
+              <select name="role" aria-label="Role"><option value="editor">Editor (account manager)</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
+              <input name="plan_name" list="plan-names" placeholder="Name in plan (optional)" aria-label="Name in plan">
+              <button class="btn btn-primary btn-sm" type="submit"><svg class="ico ico-sm"><use href="#i-plus"/></svg>Add person</button>
+            </form>
+            <datalist id="plan-names"></datalist>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div><h2>Nymbis attendees</h2><p class="muted">People an account manager can bring to a customer meeting</p></div></div>
+            <div id="attendee-admin" class="chip-list"></div>
+            <form id="attendee-form" class="inline-form">
+              <input name="name" required placeholder="Full name" aria-label="Attendee name">
+              <input name="email" type="email" placeholder="Email (optional)" aria-label="Attendee email">
+              <button class="btn btn-primary btn-sm" type="submit"><svg class="ico ico-sm"><use href="#i-plus"/></svg>Add attendee</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div><h2>Plan imports</h2><p class="muted">Each time the migration plan workbook was loaded</p></div></div>
+            <div class="table-wrap" id="import-rows"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="login-dialog">
+    <form id="login-form" method="dialog">
+      <h2>Sign in</h2>
+      <label>Email <input id="login-email" type="email" required autocomplete="username" placeholder="name@nymbis.cloud"></label>
+      <label>Password <input id="login-password" type="password" required autocomplete="current-password"></label>
+      <p id="login-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="login-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pw-dialog">
+    <form id="pw-form" method="dialog">
+      <h2>Change password</h2>
+      <input type="email" id="pw-username" autocomplete="username" hidden>
+      <label>Current password <input id="pw-current" type="password" required autocomplete="current-password"></label>
+      <label>New password <input id="pw-new" type="password" required minlength="10" autocomplete="new-password"></label>
+      <label>Confirm new password <input id="pw-confirm" type="password" required minlength="10" autocomplete="new-password"></label>
+      <p id="pw-msg" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="pw-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

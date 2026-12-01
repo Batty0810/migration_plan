@@ -1,0 +1,898 @@
+import { createClient } from "https://cdn.jsdelivr.net/npm/@neon/neon-js@0.10.2/supabase/+esm";
+import { NEON_AUTH_URL, NEON_DATA_API_URL } from "./config.js";
+
+const configured = !NEON_AUTH_URL.startsWith("PASTE") && !NEON_DATA_API_URL.startsWith("PASTE");
+const sb = configured ? createClient({ auth: { url: NEON_AUTH_URL }, dataApi: { url: NEON_DATA_API_URL } }) : null;
+
+// Vox network change freeze (Read me sheet): no cutovers in this window.
+const FREEZE = { from: "2026-12-10", until: "2027-01-11" };
+const SOON_DAYS = 14;
+const PAGE = 30;
+
+const state = {
+  user: null, me: null,                  // me = app_users row
+  customers: [], byId: new Map(),
+  meetings: [], attendees: [], vms: [], imports: [], users: [],
+  shown: PAGE,
+  loaded: false,
+};
+const canEdit = () => ["admin", "editor"].includes(state.me?.role);
+const isAdmin = () => state.me?.role === "admin";
+
+// ---------- helpers ----------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const icon = (name, cls = "ico ico-sm") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const pct = (n) => `${Math.round(n * 100)}%`;
+const plural = (n, one, many = one + "s") => `${n.toLocaleString("en-ZA")} ${n === 1 ? one : many}`;
+const fmtN = (n) => Number(n || 0).toLocaleString("en-ZA");
+const pad = (n) => String(n).padStart(2, "0");
+const isoLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayIso = () => isoLocal(new Date());
+const parseIso = (s) => new Date(s + "T00:00:00");
+const daysBetween = (a, b) => Math.round((parseIso(b) - parseIso(a)) / 86400000);
+const fmtDate = (s, opts = {}) => s ? parseIso(s.slice(0, 10)).toLocaleDateString("en-ZA", { day: "numeric", month: "short", ...opts }) : "";
+const fmtDateY = (s) => fmtDate(s, { year: "numeric" });
+const fmtWhen = (ts) => new Date(ts).toLocaleString("en-ZA", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const fmtTime = (ts) => new Date(ts).toLocaleTimeString("en-ZA", { hour: "2-digit", minute: "2-digit" });
+const mondayOf = (iso) => { const d = parseIso(iso); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return isoLocal(d); };
+const addDays = (iso, n) => { const d = parseIso(iso); d.setDate(d.getDate() + n); return isoLocal(d); };
+const routeText = (from, to) => `${esc(from || "")} ${icon("chevron", "ico ico-sm route-ico")} ${esc(to || "")}`;
+
+function setStatus(msg, isError = false) {
+  $("status").textContent = msg || "";
+  $("status").classList.toggle("err", isError);
+}
+let toastTimer;
+function toast(msg, isError = false) {
+  const t = $("toast");
+  t.innerHTML = `${icon(isError ? "alert" : "check")}<span>${esc(msg)}</span>`;
+  t.classList.toggle("err", isError);
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3200);
+}
+
+/** Reads every row of a table, 1000 at a time (the Data API caps a single response). */
+async function fetchAll(table, cols, mod = (q) => q) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await mod(sb.from(table).select(cols)).order("id").range(from, from + 999);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...data);
+    if (data.length < 1000) return out;
+  }
+}
+
+// ---------- derived customer state ----------
+function meetingState(c) {
+  const live = c.meetings.filter((m) => m.status !== "cancelled");
+  if (live.some((m) => m.status === "held")) return "held";
+  if (live.length) return "scheduled";
+  return "none";
+}
+function urgency(c) {
+  if (c.state === "held" || !c.notify_by) return null;
+  const d = daysBetween(todayIso(), c.notify_by);
+  if (d < 0) return "overdue";
+  if (d <= SOON_DAYS) return "soon";
+  return null;
+}
+function refreshDerived(c) {
+  c.meetings.sort((a, b) => b.meeting_at.localeCompare(a.meeting_at));
+  c.state = meetingState(c);
+  c.urgency = urgency(c);
+}
+
+// ---------- load ----------
+async function load() {
+  setStatus("Loading the migration plan...");
+  try {
+    const [customers, migrations, meetings, attendees, vms, imports] = await Promise.all([
+      fetchAll("customers", "id,name,accounts,customer_type,comms_contact,reseller,account_manager,account_type,billing_hq", (q) => q.eq("in_plan", true)),
+      fetchAll("migrations", "id,customer_id,moves_to,moves_from,migration_path,what_happens,vm_count,data_tb,notify_by,preparation_from,cutover_from,cutover_until,cutover_window,hypercare_until,dr_reprotected_by,things_to_know,plan_status", (q) => q.eq("in_plan", true)),
+      fetchAll("meetings", "id,customer_id,attendee,meeting_at,status,notes,created_by,updated_by,updated_at"),
+      sb.from("nymbis_attendees").select("*").order("name").then(({ data, error }) => { if (error) throw error; return data; }),
+      fetchAll("vms", "id,customer_id,vm_name,moves_to,wave,planned_cutover", (q) => q.eq("in_plan", true)),
+      sb.from("plan_imports").select("*").order("imported_at", { ascending: false }).limit(20).then(({ data, error }) => { if (error) throw error; return data; }),
+    ]);
+
+    const byId = new Map();
+    for (const c of customers) byId.set(c.id, { ...c, migrations: [], meetings: [], vmNames: [] });
+    for (const m of migrations) byId.get(m.customer_id)?.migrations.push(m);
+    for (const m of meetings) byId.get(m.customer_id)?.meetings.push(m);
+    for (const v of vms) byId.get(v.customer_id)?.vmNames.push(v.vm_name);
+    for (const c of byId.values()) {
+      c.migrations.sort((a, b) => (a.cutover_from || "").localeCompare(b.cutover_from || ""));
+      const dates = (k) => c.migrations.map((m) => m[k]).filter(Boolean).sort();
+      c.notify_by = dates("notify_by")[0] || null;
+      c.first_cutover = dates("cutover_from")[0] || null;
+      c.last_cutover = dates("cutover_until").at(-1) || null;
+      c.vm_count = c.migrations.reduce((t, m) => t + (m.vm_count || 0), 0);
+      c.data_tb = c.migrations.reduce((t, m) => t + Number(m.data_tb || 0), 0);
+      c.am = c.account_manager || "(none on file)";
+      c.search = [c.name, ...(c.accounts || []), c.comms_contact, c.reseller, c.account_manager, ...c.vmNames].join(" ").toLowerCase();
+      refreshDerived(c);
+    }
+
+    Object.assign(state, {
+      byId, customers: [...byId.values()], meetings, attendees, vms, imports, loaded: true,
+    });
+    setStatus("");
+    fillFilterOptions();
+    renderAll();
+    $("last-updated").textContent = `Updated ${new Date().toLocaleTimeString("en-ZA", { hour: "2-digit", minute: "2-digit" })}`;
+  } catch (e) {
+    setStatus(`Could not load data: ${e.message}`, true);
+  }
+}
+
+function renderAll() {
+  renderPlanStamp();
+  renderDashboard();
+  renderCustomers();
+  renderMeetings();
+  if (isAdmin()) renderAdmin();
+}
+
+function renderPlanStamp() {
+  const last = state.imports[0];
+  $("plan-stamp").innerHTML = last
+    ? `<span>Plan dated</span><strong>${esc(fmtDateY(last.plan_date || last.imported_at))}</strong><span>Loaded ${esc(fmtDateY(last.imported_at))}</span>`
+    : `<span>No plan loaded yet</span>`;
+  $("side-foot").hidden = false;
+}
+
+// ---------- dashboard ----------
+function amSummary() {
+  const by = new Map();
+  for (const c of state.customers) {
+    if (!by.has(c.am)) by.set(c.am, { am: c.am, customers: 0, booked: 0, held: 0, overdue: 0, next: null });
+    const r = by.get(c.am);
+    r.customers++;
+    if (c.state !== "none") r.booked++;
+    if (c.state === "held") r.held++;
+    if (c.urgency === "overdue") r.overdue++;
+    if (c.state !== "held" && c.notify_by && c.notify_by >= todayIso() && (!r.next || c.notify_by < r.next)) r.next = c.notify_by;
+  }
+  return [...by.values()].sort((a, b) => b.customers - a.customers || a.am.localeCompare(b.am));
+}
+
+function renderDashboard() {
+  const cs = state.customers;
+  const n = cs.length;
+  const booked = cs.filter((c) => c.state !== "none").length;
+  const held = cs.filter((c) => c.state === "held").length;
+  const overdue = cs.filter((c) => c.urgency === "overdue").length;
+  const soon = cs.filter((c) => c.urgency === "soon").length;
+  const migs = cs.reduce((t, c) => t + c.migrations.length, 0);
+
+  const kpi = (label, value, sub, tone = "", ic = "") =>
+    `<div class="kpi ${tone}"><div class="kpi-label">${ic ? icon(ic) : ""}${label}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${sub}</div></div>`;
+  $("kpis").innerHTML = [
+    kpi("Customers", fmtN(n), `${plural(migs, "migration")} · ${plural(state.vms.length, "VM")}`, "is-hero"),
+    kpi("Meetings booked", fmtN(booked), `${pct(n ? booked / n : 0)} of customers`, "", "calendar"),
+    kpi("Meetings held", fmtN(held), `${pct(n ? held / n : 0)} of customers`, "is-ok", "check"),
+    kpi("Notice overdue", fmtN(overdue), "Notify-by date passed, no meeting held", overdue ? "is-danger" : "", "alert"),
+    kpi(`Notice due in ${SOON_DAYS} days`, fmtN(soon), "No meeting held yet", soon ? "is-warn" : "", "clock"),
+  ].join("");
+
+  const rows = amSummary();
+  const tot = rows.reduce((t, r) => ({ customers: t.customers + r.customers, booked: t.booked + r.booked, held: t.held + r.held, overdue: t.overdue + r.overdue }), { customers: 0, booked: 0, held: 0, overdue: 0 });
+  $("am-rows").innerHTML = rows.map((r) => `<tr>
+      <td><button class="am-link" data-am="${esc(r.am)}">${esc(r.am)}</button></td>
+      <td class="num">${fmtN(r.customers)}</td><td class="num">${fmtN(r.booked)}</td><td class="num">${fmtN(r.held)}</td>
+      <td class="num">${pct(r.customers ? r.held / r.customers : 0)}</td>
+      <td class="num ${r.overdue ? "cell-warn" : ""}">${fmtN(r.overdue)}</td>
+      <td class="num">${r.next ? esc(fmtDateY(r.next)) : "-"}</td></tr>`).join("") +
+    `<tr class="total"><td>Total</td><td class="num">${fmtN(tot.customers)}</td><td class="num">${fmtN(tot.booked)}</td>
+      <td class="num">${fmtN(tot.held)}</td><td class="num">${pct(tot.customers ? tot.held / tot.customers : 0)}</td>
+      <td class="num">${fmtN(tot.overdue)}</td><td></td></tr>`;
+
+  renderDeadlineChart();
+  renderAttendeeChart();
+  renderCutoverChart();
+}
+
+const legend = (el, series) => ($(el).innerHTML = series.map((s) => `<span><i class="swatch" style="background:${s.color}"></i>${esc(s.label)}</span>`).join(""));
+
+function renderDeadlineChart() {
+  const series = [
+    { key: "held", label: "Meeting held", color: "var(--c-held)" },
+    { key: "scheduled", label: "Booked, not yet held", color: "var(--c-booked)" },
+    { key: "none", label: "Not booked", color: "var(--c-rest)" },
+  ];
+  legend("deadline-legend", series);
+  const weeks = new Map();
+  for (const c of state.customers) {
+    if (!c.notify_by) continue;
+    const w = mondayOf(c.notify_by);
+    if (!weeks.has(w)) weeks.set(w, { held: 0, scheduled: 0, none: 0 });
+    weeks.get(w)[c.state]++;
+  }
+  const data = weekRange(weeks, { held: 0, scheduled: 0, none: 0 });
+  stackedWeeks($("deadline-chart"), data, series, {
+    label: "Customers by notice week",
+    unit: ["customer", "customers"],
+  });
+  $("deadline-table").innerHTML = weekTable(data, series, "Notice week");
+}
+
+function renderCutoverChart() {
+  const tos = [...new Set(state.vms.map((v) => v.moves_to))].sort();
+  const color = (to) => (/cape/i.test(to) ? "var(--c-cpt)" : "var(--c-jb1)");
+  const series = tos.map((to) => ({ key: to, label: to, color: color(to) }));
+  legend("cutover-legend", series);
+  const weeks = new Map();
+  for (const v of state.vms) {
+    if (!v.planned_cutover) continue;
+    const w = mondayOf(v.planned_cutover);
+    if (!weeks.has(w)) weeks.set(w, Object.fromEntries(tos.map((t) => [t, 0])));
+    weeks.get(w)[v.moves_to]++;
+  }
+  const data = weekRange(weeks, Object.fromEntries(tos.map((t) => [t, 0])));
+  stackedWeeks($("cutover-chart"), data, series, { label: "VM cutovers per week", unit: ["VM", "VMs"], freeze: FREEZE, compact: true });
+  const freezeShown = data.length && data[0].week <= FREEZE.until && addDays(data.at(-1).week, 6) >= FREEZE.from;
+  $("cutover-note").textContent = `Planned VM cutovers by destination. No cutovers during the Vox network freeze, ${fmtDate(FREEZE.from)} to ${fmtDateY(FREEZE.until)}${freezeShown ? " (shaded)" : ""}.`;
+  $("cutover-table").innerHTML = weekTable(data, series, "Week");
+}
+
+/** Fills gaps so every week between the first and last appears (and the freeze, if it touches the range). */
+function weekRange(map, zero) {
+  if (!map.size) return [];
+  const keys = [...map.keys()].sort();
+  const out = [];
+  for (let w = keys[0]; w <= keys.at(-1); w = addDays(w, 7)) out.push({ week: w, ...(map.get(w) || { ...zero }) });
+  return out;
+}
+
+function weekTable(data, series, first) {
+  return `<table class="data"><thead><tr><th>${first}</th>${series.map((s) => `<th class="num">${esc(s.label)}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>` +
+    data.map((d) => `<tr><td>${esc(fmtDateY(d.week))}</td>${series.map((s) => `<td class="num">${fmtN(d[s.key])}</td>`).join("")}<td class="num">${fmtN(series.reduce((t, s) => t + d[s.key], 0))}</td></tr>`).join("") +
+    `</tbody></table>`;
+}
+
+function niceStep(max, target = 5) {
+  const raw = max / target;
+  const mag = 10 ** Math.floor(Math.log10(raw || 1));
+  return [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) || mag * 10;
+}
+
+/** Stacked weekly columns. Segments sit on the baseline in series order with a 2px surface gap; only the top segment is rounded. */
+function stackedWeeks(el, data, series, opts) {
+  if (!data.length) { el.innerHTML = `<p class="empty-chart">Nothing to show yet.</p>`; return; }
+  const W = opts.compact ? 560 : 1000, H = opts.compact ? 250 : 270;
+  const L = 40, R = 8, T = 18, B = 30, r = 4, gap = 2;
+  const pw = W - L - R, ph = H - T - B;
+  const totals = data.map((d) => series.reduce((t, s) => t + d[s.key], 0));
+  const step = niceStep(Math.max(...totals, 1));
+  const yMax = Math.ceil(Math.max(...totals, 1) / step) * step;
+  const band = pw / data.length;
+  const bw = Math.max(4, Math.min(30, band * 0.68));
+  const x = (i) => L + i * band + (band - bw) / 2;
+  const y = (v) => T + ph - (v / yMax) * ph;
+
+  const grid = [], axis = [];
+  for (let v = 0; v <= yMax; v += step) {
+    grid.push(`<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`);
+    axis.push(`<text x="${L - 8}" y="${y(v)}" dy=".32em" text-anchor="end">${fmtN(v)}</text>`);
+  }
+  const every = Math.ceil(data.length / (opts.compact ? 7 : 14));
+  const xl = data.map((d, i) => (i % every === 0 ? `<text class="xlab" x="${x(i) + bw / 2}" y="${H - 10}" text-anchor="middle">${esc(fmtDate(d.week))}</text>` : "")).join("");
+
+  // freeze band and today marker
+  let freeze = "";
+  if (opts.freeze) {
+    const i0 = data.findIndex((d) => addDays(d.week, 6) >= opts.freeze.from);
+    let i1 = -1;
+    data.forEach((d, i) => { if (d.week <= opts.freeze.until) i1 = i; });
+    if (i0 >= 0 && i1 >= i0) {
+      const fx = L + i0 * band, fw = (i1 - i0 + 1) * band;
+      freeze = `<g class="freeze"><rect x="${fx}" y="${T}" width="${fw}" height="${ph}" rx="4"/><text x="${fx + 6}" y="${T + 12}">Network freeze</text></g>`;
+    }
+  }
+  const t = todayIso();
+  const ti = data.findIndex((d) => t >= d.week && t <= addDays(d.week, 6));
+  const today = ti >= 0 ? `<g class="today"><line x1="${x(ti) + bw / 2}" x2="${x(ti) + bw / 2}" y1="${T - 6}" y2="${T + ph}"/><text x="${x(ti) + bw / 2 + 4}" y="${T - 8}">Today</text></g>` : "";
+
+  const cols = data.map((d, i) => {
+    let acc = 0;
+    const visible = series.filter((s) => d[s.key] > 0);
+    const segs = visible.map((s, k) => {
+      const y0 = y(acc), y1 = y(acc + d[s.key]);
+      acc += d[s.key];
+      const top = k === visible.length - 1;
+      const yy = y1, h = Math.max(0, y0 - y1 - (k > 0 ? gap : 0));
+      if (h <= 0) return "";
+      if (!top || h < r) return `<rect x="${x(i)}" y="${yy}" width="${bw}" height="${h}" fill="${s.color}"/>`;
+      return `<path d="M${x(i)},${yy + h} v-${h - r} a${r},${r} 0 0 1 ${r},-${r} h${bw - 2 * r} a${r},${r} 0 0 1 ${r},${r} v${h - r} z" fill="${s.color}"/>`;
+    }).join("");
+    return `<g class="col" tabindex="0" data-i="${i}"><rect class="hit" x="${L + i * band}" y="${T}" width="${band}" height="${ph}"/>${segs}</g>`;
+  }).join("");
+
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.label)}">
+    <g class="grid">${grid.join("")}</g>${freeze}<g class="axis">${axis.join("")}</g>${xl}${cols}${today}</svg>`;
+
+  el.querySelectorAll(".col").forEach((g) => {
+    const d = data[+g.dataset.i];
+    bindTooltip(g, () => {
+      const total = series.reduce((tt, s) => tt + d[s.key], 0);
+      return `<strong>Week of ${esc(fmtDateY(d.week))}</strong>` +
+        series.map((s) => `<div class="t-row"><i class="swatch" style="background:${s.color}"></i>${esc(s.label)}<b>${fmtN(d[s.key])}</b></div>`).join("") +
+        `<div class="t-row">Total<b>${plural(total, ...opts.unit)}</b></div>`;
+    });
+  });
+}
+
+function renderAttendeeChart() {
+  const series = [
+    { key: "held", label: "Held", color: "var(--c-held)" },
+    { key: "scheduled", label: "Booked, not yet held", color: "var(--c-booked)" },
+  ];
+  legend("attendee-legend", series);
+  const rows = state.attendees.map((a) => {
+    const list = state.meetings.filter((m) => m.attendee === a.name && m.status !== "cancelled");
+    return { name: a.name, held: list.filter((m) => m.status === "held").length, scheduled: list.filter((m) => m.status === "scheduled").length };
+  }).map((r) => ({ ...r, total: r.held + r.scheduled }))
+    .filter((r) => r.total || state.attendees.find((a) => a.name === r.name)?.active)
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  const el = $("attendee-chart");
+  if (!rows.some((r) => r.total)) { el.innerHTML = `<p class="empty-chart">No meetings booked yet.</p>`; return; }
+
+  const W = 560, labelW = 150, valW = 44, rowH = 32, barH = 14, top = 6, axisH = 22, gap = 2, r = 4;
+  const pw = W - labelW - valW;
+  const H = top + rows.length * rowH + axisH;
+  const max = Math.max(...rows.map((d) => d.total));
+  const step = niceStep(max, 4), xMax = Math.ceil(max / step) * step;
+  const x = (v) => labelW + (v / xMax) * pw;
+  const ticks = [];
+  for (let v = 0; v <= xMax; v += step) ticks.push(v);
+  const seg = (color, yy, a, b, round) => {
+    if (b <= a) return "";
+    const x0 = x(a) + (a > 0 ? gap : 0), w = x(b) - x0;
+    if (w <= 0) return "";
+    if (!round || w < r) return `<rect x="${x0}" y="${yy}" width="${w}" height="${barH}" fill="${color}"/>`;
+    return `<path d="M${x0},${yy} h${w - r} a${r},${r} 0 0 1 ${r},${r} v${barH - 2 * r} a${r},${r} 0 0 1 -${r},${r} h-${w - r} z" fill="${color}"/>`;
+  };
+  const bars = rows.map((d, i) => {
+    const yy = top + i * rowH + (rowH - barH) / 2;
+    return `<g class="col" tabindex="0" data-i="${i}"><rect class="hit" x="0" y="${top + i * rowH}" width="${W}" height="${rowH}"/>
+      <text class="cat" x="${labelW - 10}" y="${yy + barH / 2}" dy=".35em" text-anchor="end">${esc(d.name)}</text>
+      ${seg(series[0].color, yy, 0, d.held, d.scheduled === 0)}${seg(series[1].color, yy, d.held, d.total, true)}
+      <text class="val" x="${x(d.total) + 6}" y="${yy + barH / 2}" dy=".35em">${d.total}</text></g>`;
+  }).join("");
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Meetings per Nymbis attendee">
+    <g class="grid">${ticks.map((v) => `<line x1="${x(v)}" x2="${x(v)}" y1="${top}" y2="${H - axisH}"/>`).join("")}</g>
+    <g class="axis">${ticks.map((v) => `<text x="${x(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`).join("")}</g>${bars}</svg>`;
+  el.querySelectorAll(".col").forEach((g) => {
+    const d = rows[+g.dataset.i];
+    bindTooltip(g, () => `<strong>${esc(d.name)}</strong>` + series.map((s) => `<div class="t-row"><i class="swatch" style="background:${s.color}"></i>${s.label}<b>${d[s.key]}</b></div>`).join(""));
+  });
+}
+
+function bindTooltip(el, html) {
+  const tip = $("tooltip");
+  const show = (ev) => {
+    tip.innerHTML = html();
+    tip.hidden = false;
+    const p = ev.type === "focus" ? el.getBoundingClientRect() : { left: ev.clientX, top: ev.clientY };
+    tip.style.left = `${Math.min(p.left + 14, window.innerWidth - 310)}px`;
+    tip.style.top = `${p.top + 16}px`;
+  };
+  el.addEventListener("mousemove", show);
+  el.addEventListener("focus", show);
+  el.addEventListener("mouseleave", () => (tip.hidden = true));
+  el.addEventListener("blur", () => (tip.hidden = true));
+}
+
+// ---------- customers ----------
+function fillFilterOptions() {
+  const opts = (vals) => vals.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  const ams = [...new Set(state.customers.map((c) => c.am))].sort();
+  const tos = [...new Set(state.customers.flatMap((c) => c.migrations.map((m) => m.moves_to)))].sort();
+  const types = [...new Set(state.customers.map((c) => c.customer_type).filter(Boolean))].sort();
+  const set = (id, first, values) => { const v = $(id).value; $(id).innerHTML = `<option value="">${first}</option>` + opts(values); $(id).value = v; };
+  set("f-am", "All account managers", ams);
+  set("f-to", "All destinations", tos);
+  set("f-type", "All customer types", types);
+  set("m-am", "All account managers", ams);
+  set("m-attendee", "All Nymbis attendees", state.attendees.map((a) => a.name));
+  $("f-mine").hidden = !state.me?.plan_name;
+  $("plan-names").innerHTML = opts([...new Set(state.customers.flatMap((c) => [c.account_manager, c.comms_contact]).filter(Boolean))].sort());
+}
+
+function filtered() {
+  const q = $("f-search").value.trim().toLowerCase();
+  const am = $("f-am").value, ms = $("f-meeting").value, urg = $("f-urgency").value, to = $("f-to").value, type = $("f-type").value;
+  const mine = $("f-mine").getAttribute("aria-pressed") === "true" && state.me?.plan_name;
+  return state.customers.filter((c) =>
+    (!q || c.search.includes(q)) &&
+    (!am || c.am === am) &&
+    (!ms || c.state === ms) &&
+    (!urg || c.urgency === urg) &&
+    (!to || c.migrations.some((m) => m.moves_to === to)) &&
+    (!type || c.customer_type === type) &&
+    (!mine || c.account_manager === mine || c.comms_contact === mine)
+  ).sort((a, b) => (a.state === "held") - (b.state === "held") || (a.notify_by || "9").localeCompare(b.notify_by || "9") || a.name.localeCompare(b.name));
+}
+
+function stateBadge(c) {
+  if (c.state === "held") return `<span class="badge ok">${icon("check")}Meeting held</span>`;
+  if (c.state === "scheduled") {
+    const next = c.meetings.find((m) => m.status === "scheduled");
+    return `<span class="badge info">${icon("calendar")}Booked ${next ? esc(fmtDate(next.meeting_at.slice(0, 10))) : ""}</span>`;
+  }
+  return `<span class="badge neutral"><span class="status-dot"></span>Not booked</span>`;
+}
+function urgencyBadge(c) {
+  if (c.urgency === "overdue") return `<span class="badge danger">${icon("alert")}Notice overdue (${esc(fmtDate(c.notify_by))})</span>`;
+  if (c.urgency === "soon") return `<span class="badge warn">${icon("clock")}Notify by ${esc(fmtDate(c.notify_by))}</span>`;
+  return "";
+}
+
+function custCard(c) {
+  const meta = [
+    c.accounts?.length ? `Account ${c.accounts.map(esc).join(", ")}` : "",
+    esc(c.customer_type),
+    c.account_manager ? `AM ${esc(c.account_manager)}` : "No Vox account manager",
+    c.comms_contact && c.comms_contact !== c.account_manager ? `Contact ${esc(c.comms_contact)}` : "",
+    c.reseller ? `Reseller ${esc(c.reseller)}` : "",
+  ].filter(Boolean).join(" · ");
+
+  const dests = c.migrations.map((m) => {
+    const know = (m.things_to_know || "").split(/;\s*/).filter(Boolean);
+    const kv = [
+      ["Notify by", fmtDateY(m.notify_by)],
+      ["Preparation", fmtDateY(m.preparation_from)],
+      ["Cutover", m.cutover_from === m.cutover_until ? fmtDateY(m.cutover_from) : `${fmtDate(m.cutover_from)} – ${fmtDateY(m.cutover_until)}`],
+      ["Window", m.cutover_window],
+      ["Hypercare until", fmtDateY(m.hypercare_until)],
+      ["DR re-protected", fmtDateY(m.dr_reprotected_by)],
+      ["Size", `${plural(m.vm_count || 0, "VM")} · ${Number(m.data_tb || 0).toLocaleString("en-ZA")} TB`],
+    ].filter(([, v]) => v);
+    return `<div class="dest">
+      <div class="dest-title">${routeText(m.moves_from, m.moves_to)}</div>
+      <div class="muted">${esc(m.what_happens)}</div>
+      <dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      ${know.length ? `<div class="know">Things to know<ul>${know.map((k) => `<li>${esc(k)}</li>`).join("")}</ul></div>` : ""}
+    </div>`;
+  }).join("");
+
+  return `<article class="cust" data-id="${c.id}">
+    <div class="cust-head">
+      <div><div class="cust-name">${esc(c.name)}</div><div class="cust-meta">${meta}</div></div>
+      <div class="cust-badges">${urgencyBadge(c)}${stateBadge(c)}</div>
+    </div>
+    <div class="dest-grid">${dests}</div>
+    <details class="more" data-plan><summary>${icon("chevron")}VMs and migration steps</summary><div class="plan-body"><p class="muted">Loading...</p></div></details>
+    <div class="meetings">${meetingsBlock(c)}</div>
+  </article>`;
+}
+
+function meetingsBlock(c) {
+  const rows = c.meetings.map((m) => {
+    const badge = m.status === "held" ? `<span class="badge ok">${icon("check")}Held</span>`
+      : m.status === "cancelled" ? `<span class="badge neutral">Cancelled</span>`
+      : `<span class="badge info">${icon("calendar")}Booked</span>`;
+    return `<div class="meeting-row" data-mid="${m.id}">
+      <span class="meeting-when">${esc(fmtWhen(m.meeting_at))}</span>
+      <span>with ${esc(m.attendee)}</span>${badge}
+      ${canEdit() ? `<button class="link-btn" data-act="edit-meeting" data-mid="${m.id}">Edit</button>` : ""}
+      <span class="meeting-by">${m.updated_by ? `Updated by ${esc(m.updated_by)}` : ""}</span>
+      ${m.notes ? `<div class="meeting-notes">${esc(m.notes)}</div>` : ""}
+    </div>`;
+  }).join("");
+  const add = canEdit() ? `<div><button class="btn btn-outline btn-sm" data-act="new-meeting">${icon("plus")}${c.meetings.length ? "Book a follow-up" : "Book a meeting"}</button></div>` : "";
+  return (rows || `<p class="muted">No meeting yet.</p>`) + add;
+}
+
+function meetingForm(c, m) {
+  const active = state.attendees.filter((a) => a.active || a.name === m?.attendee);
+  const d = m ? new Date(m.meeting_at) : null;
+  const date = d ? isoLocal(d) : "";
+  const time = d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : "10:00";
+  const st = m?.status || "scheduled";
+  return `<form class="meeting-form" data-mid="${m?.id || ""}">
+    <label>Nymbis attendee<select name="attendee" required>
+      <option value="">Choose...</option>${active.map((a) => `<option ${a.name === m?.attendee ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+    </select></label>
+    <label>Date<input type="date" name="date" required value="${date}"></label>
+    <label>Time<input type="time" name="time" required value="${time}" step="900"></label>
+    <label>Status<select name="status">
+      ${[["scheduled", "Booked"], ["held", "Held"], ["cancelled", "Cancelled"]].map(([v, l]) => `<option value="${v}" ${v === st ? "selected" : ""}>${l}</option>`).join("")}
+    </select></label>
+    <label class="wide">Notes from the meeting (required once held)<textarea name="notes" placeholder="What was agreed, questions raised, follow-ups for the technical team">${esc(m?.notes || "")}</textarea></label>
+    <p class="form-err"></p>
+    <div class="actions">
+      ${m ? `<button type="button" class="btn btn-danger btn-sm" data-act="delete-meeting">Delete</button>` : ""}
+      <button type="button" class="btn btn-ghost btn-sm" data-act="cancel-form">Cancel</button>
+      <button type="submit" class="btn btn-primary btn-sm">Save</button>
+    </div>
+  </form>`;
+}
+
+function renderCustomers() {
+  const list = filtered();
+  const shown = list.slice(0, state.shown);
+  $("f-count").textContent = `${plural(list.length, "customer")}${list.length > shown.length ? `, showing ${shown.length}` : ""}`;
+  $("customer-list").innerHTML = shown.length ? shown.map(custCard).join("") : `<p class="empty-chart">No customers match these filters.</p>`;
+  $("more-btn").hidden = list.length <= shown.length;
+  $("readonly-note").hidden = canEdit();
+}
+
+function rerenderCard(c) {
+  const el = document.querySelector(`.cust[data-id="${c.id}"]`);
+  if (!el) return;
+  const open = el.querySelector("details[data-plan]")?.open;
+  el.outerHTML = custCard(c);
+  if (open) {
+    const d = document.querySelector(`.cust[data-id="${c.id}"] details[data-plan]`);
+    d.open = true;
+    loadPlan(c, d);
+  }
+}
+
+async function loadPlan(c, details) {
+  const body = details.querySelector(".plan-body");
+  if (body.dataset.loaded) return;
+  const ids = c.migrations.map((m) => m.id);
+  const [vmsRes, stepsRes] = await Promise.all([
+    sb.from("vms").select("vm_name,moves_to,wave,planned_cutover,cutover_window,vcpu,ram_gb,disk_gb,os").eq("customer_id", c.id).eq("in_plan", true).order("planned_cutover"),
+    sb.from("migration_steps").select("migration_id,step_no,step,customer_part,who,date_from,date_until").in("migration_id", ids).eq("in_plan", true),
+  ]);
+  if (vmsRes.error || stepsRes.error) {
+    body.innerHTML = `<p class="error">Could not load: ${esc((vmsRes.error || stepsRes.error).message)}</p>`;
+    return;
+  }
+  const num = (s) => parseFloat(s) || 0;
+  const vmTable = `<div class="sub-h">VMs</div><div class="table-wrap"><table class="data"><thead><tr>
+      <th>VM</th><th>To</th><th>Wave</th><th>Cutover</th><th>Window</th><th class="num">vCPU</th><th class="num">RAM GB</th><th class="num">Disk GB</th><th>OS</th></tr></thead><tbody>
+      ${vmsRes.data.map((v) => `<tr><td>${esc(v.vm_name)}</td><td>${esc(v.moves_to)}</td><td>${esc(v.wave)}</td><td>${esc(fmtDateY(v.planned_cutover))}</td>
+        <td>${esc(v.cutover_window)}</td><td class="num">${fmtN(v.vcpu)}</td><td class="num">${fmtN(v.ram_gb)}</td><td class="num">${fmtN(v.disk_gb)}</td><td>${esc(v.os)}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  const steps = c.migrations.map((m) => {
+    const rows = stepsRes.data.filter((s) => s.migration_id === m.id).sort((a, b) => num(a.step_no) - num(b.step_no) || a.step_no.localeCompare(b.step_no));
+    return `<div class="sub-h">Steps: ${esc(m.moves_to)}</div><div class="table-wrap"><table class="data"><thead><tr>
+      <th class="num">No.</th><th>Step</th><th>Customer's part</th><th>Who</th><th>When</th></tr></thead><tbody>
+      ${rows.map((s) => `<tr><td class="num">${esc(s.step_no)}</td><td>${esc(s.step)}</td><td>${esc(s.customer_part)}</td><td>${esc(s.who)}</td>
+        <td class="num">${s.date_from === s.date_until ? esc(fmtDateY(s.date_from)) : `${esc(fmtDate(s.date_from))} – ${esc(fmtDateY(s.date_until))}`}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  }).join("");
+  body.innerHTML = vmTable + steps;
+  body.dataset.loaded = "1";
+}
+
+// customer list interactions (event delegation)
+$("customer-list").addEventListener("toggle", (ev) => {
+  const d = ev.target;
+  if (d.matches?.("details[data-plan]") && d.open) loadPlan(state.byId.get(+d.closest(".cust").dataset.id), d);
+}, true);
+
+$("customer-list").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-act]");
+  if (!btn) return;
+  const card = btn.closest(".cust");
+  const c = state.byId.get(+card.dataset.id);
+  const box = card.querySelector(".meetings");
+  const act = btn.dataset.act;
+  if (act === "new-meeting") {
+    box.insertAdjacentHTML("beforeend", meetingForm(c, null));
+    btn.parentElement.remove();
+  } else if (act === "edit-meeting") {
+    const m = c.meetings.find((x) => x.id === +btn.dataset.mid);
+    btn.closest(".meeting-row").outerHTML = meetingForm(c, m);
+  } else if (act === "cancel-form") {
+    box.innerHTML = meetingsBlock(c);
+  } else if (act === "delete-meeting") {
+    const id = +btn.closest("form").dataset.mid;
+    if (!confirm("Delete this meeting? Its notes will be lost.")) return;
+    const { error } = await sb.from("meetings").delete().eq("id", id);
+    if (error) return toast(`Could not delete: ${error.message}`, true);
+    c.meetings = c.meetings.filter((m) => m.id !== id);
+    state.meetings = state.meetings.filter((m) => m.id !== id);
+    afterMeetingChange(c, "Meeting deleted");
+  }
+});
+
+$("customer-list").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const c = state.byId.get(+form.closest(".cust").dataset.id);
+  const f = Object.fromEntries(new FormData(form));
+  const err = form.querySelector(".form-err");
+  if (f.status === "held" && !f.notes.trim()) { err.textContent = "Add notes from the meeting before marking it held."; return; }
+  const row = {
+    customer_id: c.id, attendee: f.attendee, status: f.status, notes: f.notes.trim() || null,
+    meeting_at: new Date(`${f.date}T${f.time}`).toISOString(),
+  };
+  const id = +form.dataset.mid || null;
+  form.querySelector("[type=submit]").disabled = true;
+  const q = id ? sb.from("meetings").update(row).eq("id", id) : sb.from("meetings").insert(row);
+  const { data, error } = await q.select("id,customer_id,attendee,meeting_at,status,notes,created_by,updated_by,updated_at").single();
+  if (error) {
+    err.textContent = `Could not save: ${error.message}`;
+    form.querySelector("[type=submit]").disabled = false;
+    return;
+  }
+  c.meetings = c.meetings.filter((m) => m.id !== data.id).concat(data);
+  state.meetings = state.meetings.filter((m) => m.id !== data.id).concat(data);
+  afterMeetingChange(c, id ? "Meeting updated" : "Meeting booked");
+});
+
+function afterMeetingChange(c, msg) {
+  refreshDerived(c);
+  rerenderCard(c);
+  renderDashboard();
+  renderMeetings();
+  toast(msg);
+}
+
+["f-search", "f-am", "f-meeting", "f-urgency", "f-to", "f-type"].forEach((id) =>
+  $(id).addEventListener(id === "f-search" ? "input" : "change", () => { state.shown = PAGE; renderCustomers(); }));
+$("f-mine").addEventListener("click", () => {
+  const on = $("f-mine").getAttribute("aria-pressed") !== "true";
+  $("f-mine").setAttribute("aria-pressed", String(on));
+  state.shown = PAGE;
+  renderCustomers();
+});
+$("f-clear").addEventListener("click", () => {
+  ["f-search", "f-am", "f-meeting", "f-urgency", "f-to", "f-type"].forEach((id) => ($(id).value = ""));
+  $("f-mine").setAttribute("aria-pressed", "false");
+  state.shown = PAGE;
+  renderCustomers();
+});
+$("more-btn").addEventListener("click", () => { state.shown += PAGE; renderCustomers(); });
+$("am-rows").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-am]");
+  if (!b) return;
+  $("f-clear").click();
+  $("f-am").value = b.dataset.am;
+  renderCustomers();
+  showView("customers");
+});
+
+// ---------- meeting calendar ----------
+function renderMeetings() {
+  const range = $("m-range").value, att = $("m-attendee").value, am = $("m-am").value;
+  const now = new Date().toISOString();
+  const list = state.meetings
+    .filter((m) => (range === "all") || (range === "upcoming" ? m.meeting_at >= now.slice(0, 10) : m.meeting_at < now))
+    .filter((m) => !att || m.attendee === att)
+    .filter((m) => !am || state.byId.get(m.customer_id)?.am === am)
+    .sort((a, b) => range === "past" ? b.meeting_at.localeCompare(a.meeting_at) : a.meeting_at.localeCompare(b.meeting_at));
+  if (!list.length) { $("meeting-list").innerHTML = `<p class="empty-chart">No meetings here yet.</p>`; return; }
+  const days = new Map();
+  for (const m of list) {
+    const k = isoLocal(new Date(m.meeting_at));
+    if (!days.has(k)) days.set(k, []);
+    days.get(k).push(m);
+  }
+  const t = todayIso();
+  $("meeting-list").innerHTML = [...days].map(([day, ms]) => `<div class="day-group">
+      <h3 class="day-head ${day === t ? "today" : ""}">${day === t ? "Today · " : ""}${esc(parseIso(day).toLocaleDateString("en-ZA", { weekday: "long", day: "numeric", month: "long", year: "numeric" }))}</h3>
+      ${ms.map((m) => {
+        const c = state.byId.get(m.customer_id);
+        const badge = m.status === "held" ? `<span class="badge ok">${icon("check")}Held</span>` : m.status === "cancelled" ? `<span class="badge neutral">Cancelled</span>` : `<span class="badge info">Booked</span>`;
+        return `<div class="cal-item"><span class="cal-time">${esc(fmtTime(m.meeting_at))}</span>
+          <div><button class="am-link" data-cust="${esc(c?.name || "")}">${esc(c?.name || "Customer no longer in plan")}</button>
+          <div class="cal-sub">with ${esc(m.attendee)} · AM ${esc(c?.am || "")}</div></div>${badge}</div>`;
+      }).join("")}</div>`).join("");
+}
+["m-range", "m-attendee", "m-am"].forEach((id) => $(id).addEventListener("change", renderMeetings));
+$("meeting-list").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-cust]");
+  if (!b) return;
+  $("f-clear").click();
+  $("f-search").value = b.dataset.cust;
+  renderCustomers();
+  showView("customers");
+});
+
+// ---------- admin ----------
+async function renderAdmin() {
+  const { data: users, error } = await sb.from("app_users").select("*").order("email");
+  if (error) return toast(`Could not load users: ${error.message}`, true);
+  state.users = users;
+  $("user-rows").innerHTML = users.map((u) => `<tr data-email="${esc(u.email)}">
+      <td>${esc(u.email)}</td><td>${esc(u.display_name)}</td>
+      <td><select data-field="role">${["admin", "editor", "viewer"].map((r) => `<option ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td><input data-field="plan_name" list="plan-names" value="${esc(u.plan_name)}" placeholder="-"></td>
+      <td>${u.email === state.me.email ? "" : `<button class="link-btn" data-act="remove-user">Remove</button>`}</td></tr>`).join("");
+  $("attendee-admin").innerHTML = state.attendees.map((a) => `<span class="person-chip ${a.active ? "" : "inactive"}">${esc(a.name)}
+      <button class="icon-btn" data-attendee="${esc(a.name)}" title="${a.active ? "Remove from the list" : "Add back to the list"}" aria-label="${a.active ? "Deactivate" : "Reactivate"} ${esc(a.name)}">${icon(a.active ? "x" : "plus")}</button></span>`).join("");
+  $("import-rows").innerHTML = `<table class="data"><thead><tr><th>Loaded</th><th>Plan date</th><th>File</th><th>By</th><th class="num">Customers</th><th class="num">VMs</th><th class="num">No longer in plan</th></tr></thead><tbody>` +
+    state.imports.map((i) => `<tr><td>${esc(fmtWhen(i.imported_at))}</td><td>${esc(fmtDateY(i.plan_date))}</td><td>${esc(i.source_file)}</td><td>${esc(i.imported_by)}</td>
+      <td class="num">${fmtN(i.counts.customers)}</td><td class="num">${fmtN(i.counts.vms)}</td><td class="num">${fmtN(i.counts.customers_no_longer_in_plan)}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+$("user-rows").addEventListener("change", async (ev) => {
+  const field = ev.target.dataset.field;
+  if (!field) return;
+  const email = ev.target.closest("tr").dataset.email;
+  const { error } = await sb.from("app_users").update({ [field]: ev.target.value.trim() || null }).eq("email", email);
+  toast(error ? `Could not save: ${error.message}` : "Saved", !!error);
+});
+$("user-rows").addEventListener("click", async (ev) => {
+  if (ev.target.dataset.act !== "remove-user") return;
+  const email = ev.target.closest("tr").dataset.email;
+  if (!confirm(`Remove access for ${email}?`)) return;
+  const { error } = await sb.from("app_users").delete().eq("email", email);
+  if (error) return toast(`Could not remove: ${error.message}`, true);
+  toast("Access removed");
+  renderAdmin();
+});
+$("user-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = Object.fromEntries(new FormData(ev.target));
+  const row = { email: f.email.trim().toLowerCase(), display_name: f.display_name.trim() || null, role: f.role, plan_name: f.plan_name.trim() || null };
+  const { error } = await sb.from("app_users").insert(row);
+  if (error) return toast(`Could not add: ${error.message}`, true);
+  ev.target.reset();
+  toast(`${row.email} added`);
+  renderAdmin();
+});
+$("attendee-admin").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-attendee]");
+  if (!b) return;
+  const a = state.attendees.find((x) => x.name === b.dataset.attendee);
+  const { error } = await sb.from("nymbis_attendees").update({ active: !a.active }).eq("name", a.name);
+  if (error) return toast(`Could not update: ${error.message}`, true);
+  a.active = !a.active;
+  fillFilterOptions();
+  renderAdmin();
+});
+$("attendee-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = Object.fromEntries(new FormData(ev.target));
+  const row = { name: f.name.trim(), email: f.email.trim() || null, active: true };
+  const { error } = await sb.from("nymbis_attendees").insert(row);
+  if (error) return toast(`Could not add: ${error.message}`, true);
+  state.attendees.push(row);
+  state.attendees.sort((a, b) => a.name.localeCompare(b.name));
+  ev.target.reset();
+  fillFilterOptions();
+  renderAdmin();
+  toast(`${row.name} added`);
+});
+
+// ---------- export ----------
+$("export-btn").addEventListener("click", () => {
+  if (!window.XLSX) return toast("The Excel library is still loading, try again in a moment.", true);
+  const customers = [];
+  for (const c of state.customers) {
+    const last = c.meetings.find((m) => m.status !== "cancelled");
+    for (const m of c.migrations) {
+      customers.push({
+        Customer: c.name, Account: (c.accounts || []).join(", "), "Customer type": c.customer_type,
+        "Vox account manager": c.account_manager, "Comms contact": c.comms_contact, Reseller: c.reseller,
+        "Moves from": m.moves_from, "Moves to": m.moves_to, VMs: m.vm_count, "Data (TB)": Number(m.data_tb || 0),
+        "Notify customer by": m.notify_by, "Cutover from": m.cutover_from, "Cutover until": m.cutover_until, "Cutover window": m.cutover_window,
+        Meeting: { none: "Not booked", scheduled: "Booked", held: "Held" }[c.state],
+        "Meeting date": last ? fmtWhen(last.meeting_at) : "", "Nymbis attendee": last?.attendee || "", "Meeting notes": last?.notes || "",
+        "Notice overdue": c.urgency === "overdue" ? "Yes" : "",
+      });
+    }
+  }
+  const meetings = state.meetings.map((m) => {
+    const c = state.byId.get(m.customer_id);
+    return { Customer: c?.name, "Vox account manager": c?.account_manager, When: fmtWhen(m.meeting_at), "Nymbis attendee": m.attendee,
+      Status: m.status, Notes: m.notes, "Booked by": m.created_by, "Last updated by": m.updated_by };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(customers), "Customers");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(meetings), "Meetings");
+  XLSX.writeFile(wb, `Phoenix migration meetings ${todayIso()}.xlsx`);
+});
+
+// ---------- views ----------
+const TITLES = { dashboard: "Dashboard", customers: "Customers & meetings", meetings: "Meeting calendar", admin: "Admin" };
+function showView(v) {
+  document.querySelectorAll(".view").forEach((s) => (s.hidden = s.id !== `view-${v}`));
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === v);
+    b.toggleAttribute("aria-current", b.dataset.view === v);
+  });
+  $("view-title").textContent = TITLES[v];
+  $("sidebar").classList.remove("open");
+  if (v === "admin") renderAdmin();
+  if (location.hash !== `#${v}`) history.replaceState(null, "", `#${v}`);
+  window.scrollTo({ top: 0 });
+}
+document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+window.addEventListener("hashchange", () => {
+  const v = location.hash.slice(1);
+  if (state.me && TITLES[v] && (v !== "admin" || isAdmin())) showView(v);
+});
+$("menu-btn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+
+$("refresh-btn").addEventListener("click", async () => {
+  $("refresh-btn").disabled = true;
+  await load();
+  $("refresh-btn").disabled = false;
+});
+
+// ---------- auth ----------
+function showGate(title, text, button = true) {
+  $("gate-title").textContent = title;
+  $("gate-text").textContent = text;
+  $("gate-btn").hidden = !button;
+  $("gate").hidden = false;
+  document.querySelectorAll(".view").forEach((s) => (s.hidden = true));
+  document.querySelector(".side-nav").hidden = true;
+  ["refresh-btn", "export-btn"].forEach((id) => ($(id).hidden = true));
+}
+
+async function onSession(session) {
+  const user = session?.user || null;
+  if (user && state.user && user.email === state.user.email) return; // same user, already handled
+  state.user = user;
+  state.loaded = false;
+  $("user-menu").hidden = !user;
+  $("user-email").textContent = user?.email || "";
+  if (!user) return showGate("Sign in to continue", "This dashboard is only available to approved Nymbis users.");
+
+  const { data: me, error } = await sb.from("app_users").select("*").eq("email", user.email.toLowerCase()).maybeSingle();
+  if (error || !me) {
+    return showGate("No access yet", `You are signed in as ${user.email}, but this account has not been given access. Ask the dashboard admin to add you.`, false);
+  }
+  state.me = me;
+  $("gate").hidden = true;
+  document.querySelector(".side-nav").hidden = false;
+  document.querySelector('[data-view="admin"]').hidden = !isAdmin();
+  $("refresh-btn").hidden = false;
+  $("export-btn").hidden = !isAdmin();
+  let v = location.hash.slice(1);
+  if (!TITLES[v] || (v === "admin" && !isAdmin())) v = "dashboard";
+  showView(v);
+  await load();
+}
+
+function openLogin() {
+  $("login-error").textContent = "";
+  $("login-dialog").showModal();
+  $("login-email").focus();
+}
+$("gate-btn").addEventListener("click", openLogin);
+$("login-cancel").addEventListener("click", () => $("login-dialog").close());
+$("login-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("login-error").textContent = "";
+  const { data, error } = await sb.auth.signInWithPassword({ email: $("login-email").value.trim(), password: $("login-password").value });
+  if (error) { $("login-error").textContent = "Sign-in failed. Check your email and password."; return; }
+  $("login-dialog").close();
+  $("login-password").value = "";
+  onSession(data.session);
+});
+$("signout-btn").addEventListener("click", async () => {
+  await sb.auth.signOut();
+  state.user = null; state.me = null; state.loaded = false;
+  onSession(null);
+});
+
+$("pw-btn").addEventListener("click", () => {
+  $("pw-msg").textContent = "";
+  $("pw-form").reset();
+  $("pw-username").value = state.user?.email || "";
+  $("pw-dialog").showModal();
+});
+$("pw-cancel").addEventListener("click", () => $("pw-dialog").close());
+$("pw-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const cur = $("pw-current").value, nw = $("pw-new").value;
+  if (nw !== $("pw-confirm").value) { $("pw-msg").textContent = "The new passwords do not match."; return; }
+  // The Supabase-style adapter does not change passwords; Neon Auth (Better Auth) does it with the current password.
+  const ba = sb.auth?._betterAuth || sb.auth?.betterAuth;
+  if (!ba?.changePassword) { $("pw-msg").textContent = "Password change isn't available here. Ask the admin to reset it."; return; }
+  const res = await ba.changePassword({ currentPassword: cur, newPassword: nw, revokeOtherSessions: true });
+  if (res?.error) { $("pw-msg").textContent = res.error.message || "Could not change the password."; return; }
+  $("pw-dialog").close();
+  toast("Password changed");
+});
+
+// ---------- start ----------
+if (!configured) {
+  showGate("Not connected yet", "Add the Neon Auth URL and Data API URL to web/config.js to connect this dashboard to the database.", false);
+} else {
+  sb.auth.onAuthStateChange((_event, session) => onSession(session));
+  sb.auth.getSession().then(({ data }) => onSession(data?.session));
+}

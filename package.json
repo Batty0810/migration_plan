@@ -1,0 +1,19 @@
+{
+  "name": "migration-plan",
+  "version": "1.0.0",
+  "description": "Phoenix POD migration dashboard",
+  "scripts": {
+    "db:migrate": "node scripts/migrate.mjs",
+    "import": "node scripts/import-plan.mjs",
+    "db:seed": "node scripts/seed.mjs"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "pg": "^8.23.1"
+  },
+  "private": true
+}
