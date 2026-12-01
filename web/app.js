@@ -192,6 +192,7 @@ function renderDashboard() {
       <td class="num">${fmtN(tot.overdue)}</td><td></td></tr>`;
 
   renderDeadlineChart();
+  renderAmMeetingsChart();
   renderAttendeeChart();
   renderCutoverChart();
 }
@@ -233,7 +234,7 @@ function renderCutoverChart() {
     weeks.get(w)[v.moves_to]++;
   }
   const data = weekRange(weeks, Object.fromEntries(tos.map((t) => [t, 0])));
-  stackedWeeks($("cutover-chart"), data, series, { label: "VM cutovers per week", unit: ["VM", "VMs"], freeze: FREEZE, compact: true });
+  stackedWeeks($("cutover-chart"), data, series, { label: "VM cutovers per week", unit: ["VM", "VMs"], freeze: FREEZE });
   const freezeShown = data.length && data[0].week <= FREEZE.until && addDays(data.at(-1).week, 6) >= FREEZE.from;
   $("cutover-note").textContent = `Planned VM cutovers by destination. No cutovers during the Vox network freeze, ${fmtDate(FREEZE.from)} to ${fmtDateY(FREEZE.until)}${freezeShown ? " (shaded)" : ""}.`;
   $("cutover-table").innerHTML = weekTable(data, series, "Week");
@@ -326,22 +327,44 @@ function stackedWeeks(el, data, series, opts) {
   });
 }
 
+const MEETING_SERIES = [
+  { key: "held", label: "Held", color: "var(--c-held)" },
+  { key: "scheduled", label: "Booked, not yet held", color: "var(--c-booked)" },
+];
+
+/** Meetings (not cancelled) per Vox account manager, counted against the customer's account manager (column F). */
+function renderAmMeetingsChart() {
+  legend("ammeet-legend", MEETING_SERIES);
+  const by = new Map();
+  for (const c of state.customers) {
+    if (!by.has(c.am)) by.set(c.am, { name: c.am, held: 0, scheduled: 0, customers: 0 });
+    const r = by.get(c.am);
+    r.customers++;
+    for (const m of c.meetings) if (m.status === "held" || m.status === "scheduled") r[m.status]++;
+  }
+  const rows = [...by.values()].map((r) => ({ ...r, total: r.held + r.scheduled }))
+    .filter((r) => r.total || r.name !== "(none on file)")
+    .sort((a, b) => b.total - a.total || b.customers - a.customers || a.name.localeCompare(b.name));
+  hbars($("ammeet-chart"), rows, MEETING_SERIES, "Meetings per account manager", (d) => `${plural(d.customers, "customer")}`, "am");
+  $("ammeet-table").innerHTML = `<table class="data"><thead><tr><th>Account manager</th><th class="num">Held</th><th class="num">Booked, not yet held</th><th class="num">Total</th><th class="num">Customers</th></tr></thead><tbody>` +
+    rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${fmtN(r.held)}</td><td class="num">${fmtN(r.scheduled)}</td><td class="num">${fmtN(r.total)}</td><td class="num">${fmtN(r.customers)}</td></tr>`).join("") + `</tbody></table>`;
+}
+
 function renderAttendeeChart() {
-  const series = [
-    { key: "held", label: "Held", color: "var(--c-held)" },
-    { key: "scheduled", label: "Booked, not yet held", color: "var(--c-booked)" },
-  ];
-  legend("attendee-legend", series);
+  legend("attendee-legend", MEETING_SERIES);
   const rows = state.attendees.map((a) => {
     const list = state.meetings.filter((m) => m.attendee === a.name && m.status !== "cancelled");
     return { name: a.name, held: list.filter((m) => m.status === "held").length, scheduled: list.filter((m) => m.status === "scheduled").length };
   }).map((r) => ({ ...r, total: r.held + r.scheduled }))
     .filter((r) => r.total || state.attendees.find((a) => a.name === r.name)?.active)
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
-  const el = $("attendee-chart");
-  if (!rows.some((r) => r.total)) { el.innerHTML = `<p class="empty-chart">No meetings booked yet.</p>`; return; }
+  hbars($("attendee-chart"), rows, MEETING_SERIES, "Meetings per Nymbis attendee");
+}
 
-  const W = 560, labelW = 150, valW = 44, rowH = 32, barH = 14, top = 6, axisH = 22, gap = 2, r = 4;
+/** Horizontal stacked bars (held, then booked) with a total at the end. linkAm: clicking a row opens that AM's customers. */
+function hbars(el, rows, series, ariaLabel, extra = null, linkAm = "") {
+  if (!rows.some((r) => r.total)) { el.innerHTML = `<p class="empty-chart">No meetings booked yet.</p>`; return; }
+  const W = 560, labelW = 170, valW = 44, rowH = 32, barH = 14, top = 6, axisH = 22, gap = 2, r = 4;
   const pw = W - labelW - valW;
   const H = top + rows.length * rowH + axisH;
   const max = Math.max(...rows.map((d) => d.total));
@@ -356,19 +379,26 @@ function renderAttendeeChart() {
     if (!round || w < r) return `<rect x="${x0}" y="${yy}" width="${w}" height="${barH}" fill="${color}"/>`;
     return `<path d="M${x0},${yy} h${w - r} a${r},${r} 0 0 1 ${r},${r} v${barH - 2 * r} a${r},${r} 0 0 1 -${r},${r} h-${w - r} z" fill="${color}"/>`;
   };
+  const short = (s) => (s.length > 22 ? `${s.slice(0, 21)}...` : s);
   const bars = rows.map((d, i) => {
     const yy = top + i * rowH + (rowH - barH) / 2;
-    return `<g class="col" tabindex="0" data-i="${i}"><rect class="hit" x="0" y="${top + i * rowH}" width="${W}" height="${rowH}"/>
-      <text class="cat" x="${labelW - 10}" y="${yy + barH / 2}" dy=".35em" text-anchor="end">${esc(d.name)}</text>
+    return `<g class="col ${linkAm ? "is-link" : ""}" tabindex="0" data-i="${i}"><rect class="hit" x="0" y="${top + i * rowH}" width="${W}" height="${rowH}"/>
+      <text class="cat" x="${labelW - 10}" y="${yy + barH / 2}" dy=".35em" text-anchor="end">${esc(short(d.name))}</text>
       ${seg(series[0].color, yy, 0, d.held, d.scheduled === 0)}${seg(series[1].color, yy, d.held, d.total, true)}
       <text class="val" x="${x(d.total) + 6}" y="${yy + barH / 2}" dy=".35em">${d.total}</text></g>`;
   }).join("");
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Meetings per Nymbis attendee">
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(ariaLabel)}">
     <g class="grid">${ticks.map((v) => `<line x1="${x(v)}" x2="${x(v)}" y1="${top}" y2="${H - axisH}"/>`).join("")}</g>
     <g class="axis">${ticks.map((v) => `<text x="${x(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`).join("")}</g>${bars}</svg>`;
   el.querySelectorAll(".col").forEach((g) => {
     const d = rows[+g.dataset.i];
-    bindTooltip(g, () => `<strong>${esc(d.name)}</strong>` + series.map((s) => `<div class="t-row"><i class="swatch" style="background:${s.color}"></i>${s.label}<b>${d[s.key]}</b></div>`).join(""));
+    bindTooltip(g, () => `<strong>${esc(d.name)}</strong>` + series.map((s) => `<div class="t-row"><i class="swatch" style="background:${s.color}"></i>${s.label}<b>${d[s.key]}</b></div>`).join("")
+      + (extra ? `<div class="t-row">${esc(extra(d))}</div>` : ""));
+    if (linkAm) {
+      const open = () => document.querySelector(`#am-rows .am-link[data-am="${CSS.escape(d.name)}"]`)?.click();
+      g.addEventListener("click", open);
+      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    }
   });
 }
 

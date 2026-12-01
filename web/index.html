@@ -140,16 +140,23 @@
 
           <div class="grid-2">
             <div class="card">
+              <div class="card-head"><div><h2>Meetings by account manager</h2><p class="muted">Meetings with each Vox account manager's customers. Select a name to see their customers.</p></div></div>
+              <div class="legend" id="ammeet-legend"></div>
+              <div id="ammeet-chart" class="chart"></div>
+              <details class="as-table"><summary>Show as table</summary><div class="table-wrap" id="ammeet-table"></div></details>
+            </div>
+            <div class="card">
               <div class="card-head"><div><h2>Meetings by Nymbis attendee</h2><p class="muted">How meetings are spread across the Nymbis team</p></div></div>
               <div class="legend" id="attendee-legend"></div>
               <div id="attendee-chart" class="chart"></div>
             </div>
-            <div class="card">
-              <div class="card-head"><div><h2>VM cutovers per week</h2><p class="muted" id="cutover-note">Planned VM cutovers by destination</p></div></div>
-              <div class="legend" id="cutover-legend"></div>
-              <div id="cutover-chart" class="chart"></div>
-              <details class="as-table"><summary>Show as table</summary><div class="table-wrap" id="cutover-table"></div></details>
-            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div><h2>VM cutovers per week</h2><p class="muted" id="cutover-note">Planned VM cutovers by destination</p></div></div>
+            <div class="legend" id="cutover-legend"></div>
+            <div id="cutover-chart" class="chart"></div>
+            <details class="as-table"><summary>Show as table</summary><div class="table-wrap" id="cutover-table"></div></details>
           </div>
         </section>
 

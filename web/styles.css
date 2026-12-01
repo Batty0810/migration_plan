@@ -479,3 +479,5 @@ dialog input:focus { outline: none; border-color: var(--border-hot); }
 .import-progress { margin: 8px 0; }
 .import-progress.err { color: var(--err-fg); }
 .import-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.chart .col.is-link { cursor: pointer; }
