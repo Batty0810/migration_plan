@@ -25,6 +25,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (name, cls = "ico ico-sm") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const pct = (n) => `${Math.round(n * 100)}%`;
+/** "Mrs Atreya Christiany" and "atreya christiany" are the same person: ignore titles, case and extra spaces. */
+const nameKey = (s) => String(s || "").toLowerCase().replace(/^\s*(mr|mrs|ms|miss|dr|prof)\.?\s+/, "").replace(/\s+/g, " ").trim();
 const plural = (n, one, many = one + "s") => `${n.toLocaleString("en-ZA")} ${n === 1 ? one : many}`;
 const fmtN = (n) => Number(n || 0).toLocaleString("en-ZA");
 const pad = (n) => String(n).padStart(2, "0");
@@ -332,7 +334,7 @@ const MEETING_SERIES = [
   { key: "scheduled", label: "Booked, not yet held", color: "var(--c-booked)" },
 ];
 
-/** Meetings (not cancelled) per Vox account manager, counted against the customer's account manager (column F). */
+/** Meetings (not cancelled) per account manager, counted against the customer's account manager in the plan. */
 function renderAmMeetingsChart() {
   legend("ammeet-legend", MEETING_SERIES);
   const by = new Map();
@@ -476,7 +478,7 @@ function filtered() {
   const q = $("f-search").value.trim().toLowerCase();
   const am = $("f-am").value, ms = $("f-meeting").value, to = $("f-to").value, type = $("f-type").value;
   const nsel = $("f-notify").value, from = $("f-from").value, until = $("f-until").value, sort = $("f-sort").value;
-  const mine = $("f-mine").getAttribute("aria-pressed") === "true" && state.me?.plan_name;
+  const mine = $("f-mine").getAttribute("aria-pressed") === "true" && nameKey(state.me?.plan_name);
   const key = { notify: "notify_by", cutover: "first_cutover" }[sort];
   return state.customers.filter((c) =>
     (!q || c.search.includes(q)) &&
@@ -485,7 +487,7 @@ function filtered() {
     notifyMatch(c, nsel, from, until) &&
     (!to || c.migrations.some((m) => m.moves_to === to)) &&
     (!type || c.customer_type === type) &&
-    (!mine || c.account_manager === mine || c.comms_contact === mine)
+    (!mine || nameKey(c.account_manager) === mine || nameKey(c.comms_contact) === mine)
   ).sort((a, b) => key
     // customers whose meeting is already held drop to the bottom, so the list reads "who to meet next"
     ? (a.state === "held") - (b.state === "held") || (a[key] || "9").localeCompare(b[key] || "9") || a.name.localeCompare(b.name)
@@ -525,7 +527,7 @@ function custCard(c) {
   const meta = [
     c.accounts?.length ? `Account ${c.accounts.map(esc).join(", ")}` : "",
     esc(c.customer_type),
-    c.account_manager ? `AM ${esc(c.account_manager)}` : "No Vox account manager",
+    c.account_manager ? `AM ${esc(c.account_manager)}` : "No account manager on file",
     c.comms_contact && c.comms_contact !== c.account_manager ? `Contact ${esc(c.comms_contact)}` : "",
     c.reseller ? `Reseller ${esc(c.reseller)}` : "",
   ].filter(Boolean).join(" · ");
@@ -1094,7 +1096,7 @@ $("export-btn").addEventListener("click", () => {
     for (const m of c.migrations) {
       customers.push({
         Customer: c.name, Account: (c.accounts || []).join(", "), "Customer type": c.customer_type,
-        "Vox account manager": c.account_manager, "Comms contact": c.comms_contact, Reseller: c.reseller,
+        "Account manager": c.account_manager, "Comms contact": c.comms_contact, Reseller: c.reseller,
         "Moves from": m.moves_from, "Moves to": m.moves_to, VMs: m.vm_count, "Data (TB)": Number(m.data_tb || 0),
         "Notify customer by": m.notify_by, "Cutover from": m.cutover_from, "Cutover until": m.cutover_until, "Cutover window": m.cutover_window,
         Meeting: { none: "Not booked", scheduled: "Booked", held: "Held" }[c.state],
@@ -1105,7 +1107,7 @@ $("export-btn").addEventListener("click", () => {
   }
   const meetings = state.meetings.map((m) => {
     const c = state.byId.get(m.customer_id);
-    return { Customer: c?.name, "Vox account manager": c?.account_manager, When: fmtWhen(m.meeting_at), "Nymbis attendee": m.attendee,
+    return { Customer: c?.name, "Account manager": c?.account_manager, When: fmtWhen(m.meeting_at), "Nymbis attendee": m.attendee,
       Status: m.status, Notes: m.notes, "Booked by": m.created_by, "Last updated by": m.updated_by };
   });
   const wb = XLSX.utils.book_new();

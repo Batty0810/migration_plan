@@ -31,7 +31,7 @@ Access is by approved list (`app_users`). Signing in without being on the list s
 | `editor` | View, book and update meetings (account managers) |
 | `viewer` | View only |
 
-"Name in plan" links a person to their customers (it must match the *Vox account manager* or *Comms contact*
+"Name in plan" links a person to their customers (it must match the *Nymbis account manager* (formerly *Vox account manager*) or *Comms contact*
 in the plan), which turns on the **My customers** filter.
 
 ## Setup (once)

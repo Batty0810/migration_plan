@@ -6,6 +6,8 @@
 // or null when the sheet is missing. Cell values must already be plain: string, number, boolean, null,
 // or a "YYYY-MM-DD..." string for dates.
 
+const AM_COLUMNS = ["Nymbis account manager", "Vox account manager", "Account manager"];
+
 export const KINDS = ["customers", "migrations", "vms", "migration_steps", "test_signoffs"];
 
 function text(v) {
@@ -52,6 +54,9 @@ function dedupe(rows, keyOf) {
 export function parsePlan(getSheet) {
   const paths = readSheet(getSheet, "Customer migration paths",
     ["Customer", "Account", "Moves to", "Notify customer by", "Cutover from", "Status"]);
+  // The account manager column was called "Vox account manager" in older plans, "Nymbis account manager" since Dec 2026.
+  const amCol = AM_COLUMNS.find((c) => c in (paths[0] || {}));
+  if (!amCol) throw new Error(`Sheet "Customer migration paths" has no account manager column (expected one of: ${AM_COLUMNS.join(", ")}).`);
   const vmRows = readSheet(getSheet, "Customer VMs", ["Customer", "VM", "To", "Wave", "Planned cutover"]);
   const stepSheet = readSheet(getSheet, "Migration steps", ["Customer", "Moves to", "No.", "Step", "From", "Until"]);
   const testSheet = readSheet(getSheet, "Test sign-off plan", ["Customer", "Moves to", "Test", "Due", "Gate"]);
@@ -75,7 +80,7 @@ export function parsePlan(getSheet) {
         customer_type: text(r["Customer type"]),
         comms_contact: text(r["Comms contact (account manager / reseller)"]),
         reseller: text(r["Reseller / agent"]),
-        account_manager: text(r["Vox account manager"]),
+        account_manager: text(r[amCol]),
         account_type: text(r["Account type"]),
         billing_hq: text(r["Billing HQ"]),
       });
