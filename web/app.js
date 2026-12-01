@@ -1215,6 +1215,21 @@ $("pw-form").addEventListener("submit", async (ev) => {
   toast("Password changed");
 });
 
+// ---------- light / dark view ----------
+function applyThemeLabel() {
+  const light = document.documentElement.dataset.theme === "light";
+  const label = light ? "Switch to dark view" : "Switch to light view";
+  $("theme-btn").setAttribute("aria-label", label);
+  $("theme-btn").title = label;
+}
+$("theme-btn").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch { /* storage unavailable */ }
+  applyThemeLabel();
+});
+applyThemeLabel();
+
 // ---------- start ----------
 if (!configured) {
   setGate("not-configured", "Not connected yet", "Add the Neon Auth URL and Data API URL to web/config.js to connect this dashboard to the database.");

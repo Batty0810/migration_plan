@@ -8,6 +8,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Encode+Sans:wdth,wght@75..125,100..900&display=swap" rel="stylesheet">
+  <script>
+    try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) { /* storage unavailable */ }
+    if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = "dark";
+  </script>
   <link rel="stylesheet" href="styles.css">
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
   <script type="module" src="app.js"></script>
@@ -31,6 +35,8 @@
       <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
       <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
     </defs>
   </svg>
@@ -67,6 +73,10 @@
           <span id="last-updated" class="topbar-note"></span>
           <button id="refresh-btn" class="btn btn-ghost btn-sm" type="button" hidden><svg class="ico ico-sm"><use href="#i-refresh"/></svg>Refresh</button>
           <button id="export-btn" class="btn btn-ghost btn-sm" type="button" hidden><svg class="ico ico-sm"><use href="#i-download"/></svg>Export to Excel</button>
+          <button id="theme-btn" class="icon-btn theme-btn" type="button" aria-label="Switch to light view" title="Switch to light view">
+            <svg class="ico i-light" aria-hidden="true"><use href="#i-sun"/></svg>
+            <svg class="ico i-dark" aria-hidden="true"><use href="#i-moon"/></svg>
+          </button>
           <div class="user-menu" id="user-menu" hidden>
             <span id="user-email" class="topbar-note"></span>
             <button id="pw-btn" class="icon-btn" type="button" aria-label="Change password" title="Change password"><svg class="ico"><use href="#i-key"/></svg></button>
