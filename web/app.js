@@ -477,7 +477,7 @@ function keyDates(c) {
       <span class="kd-label">${ic ? icon(ic) : ""}${label}</span><span class="kd-date">${esc(value)}</span>${sub ? `<span class="kd-sub">${esc(sub)}</span>` : ""}</div>`;
   return `<div class="key-dates">
     ${tile("Notify customer by", c.notify_by ? fmtDateY(c.notify_by) : "-", notifySub, notifyTone, c.state === "held" ? "check" : c.urgency === "overdue" ? "alert" : "clock")}
-    ${tile("Preparation from", c.prep_from ? fmtDateY(c.prep_from) : "-", c.prep_from ? relDays(c.prep_from) : "")}
+    ${tile("Technical prep from", c.prep_from ? fmtDateY(c.prep_from) : "-", c.prep_from ? `${relDays(c.prep_from)} · technical team` : "", "internal")}
     ${tile("Cutover", cut, c.first_cutover ? relDays(c.first_cutover) : "")}
   </div>`;
 }
@@ -505,7 +505,7 @@ function custCard(c) {
     const kv = [
       ...(multi ? [
         ["Notify by", fmtDateY(m.notify_by)],
-        ["Preparation", fmtDateY(m.preparation_from)],
+        ["Technical prep", fmtDateY(m.preparation_from)],
         ["Cutover", m.cutover_from === m.cutover_until ? fmtDateY(m.cutover_from) : `${fmtDate(m.cutover_from)} – ${fmtDateY(m.cutover_until)}`],
       ] : []),
       ["Window", m.cutover_window],
