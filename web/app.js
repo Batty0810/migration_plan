@@ -1,5 +1,6 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@neon/neon-js@0.10.2/supabase/+esm";
 import { NEON_AUTH_URL, NEON_DATA_API_URL } from "./config.js";
+import { parsePlan, KINDS } from "./plan-parse.js";
 
 const configured = !NEON_AUTH_URL.startsWith("PASTE") && !NEON_DATA_API_URL.startsWith("PASTE");
 const sb = configured ? createClient({ auth: { url: NEON_AUTH_URL }, dataApi: { url: NEON_DATA_API_URL } }) : null;
@@ -808,6 +809,131 @@ async function renderAdmin() {
     state.imports.map((i) => `<tr><td>${esc(fmtWhen(i.imported_at))}</td><td>${esc(fmtDateY(i.plan_date))}</td><td>${esc(i.source_file)}</td><td>${esc(i.imported_by)}</td>
       <td class="num">${fmtN(i.counts.customers)}</td><td class="num">${fmtN(i.counts.vms)}</td><td class="num">${fmtN(i.counts.customers_no_longer_in_plan)}</td></tr>`).join("") + `</tbody></table>`;
 }
+
+// ---------- import a new migration plan (admin) ----------
+// The workbook is read in the browser, its rows are uploaded in chunks to a staging table,
+// then one database call applies the whole plan (all or nothing). Same rules as `npm run import`.
+let pendingImport = null;
+
+/** SheetJS sheet -> rows of plain values; date cells become YYYY-MM-DD (from the Excel serial, so no time-zone shift). */
+function sheetGrid(wb, name) {
+  const ws = wb.Sheets[name];
+  if (!ws) return null;
+  if (!ws["!ref"]) return [];
+  const date1904 = !!wb.Workbook?.WBProps?.date1904;
+  const r = XLSX.utils.decode_range(ws["!ref"]);
+  const grid = [];
+  for (let y = r.s.r; y <= r.e.r; y++) {
+    const row = [];
+    for (let x = r.s.c; x <= r.e.c; x++) {
+      const c = ws[XLSX.utils.encode_cell({ r: y, c: x })];
+      let v = c ? c.v : null;
+      if (c?.t === "e") v = null;
+      else if (c?.t === "d") v = new Date(c.v).toISOString().slice(0, 10);
+      else if (c?.t === "n" && c.z && XLSX.SSF.is_date(c.z)) {
+        const days = Math.floor(c.v) + (date1904 ? 1462 : 0);
+        v = new Date(Date.UTC(1899, 11, 30) + days * 86400000).toISOString().slice(0, 10);
+      }
+      row.push(v);
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+function importProgress(msg, isError = false) {
+  $("import-progress").textContent = msg || "";
+  $("import-progress").classList.toggle("err", isError);
+}
+function closeImport() {
+  pendingImport = null;
+  $("import-panel").hidden = true;
+  $("import-file").value = "";
+  importProgress("");
+}
+
+$("import-btn").addEventListener("click", () => $("import-file").click());
+$("import-cancel").addEventListener("click", closeImport);
+
+$("import-file").addEventListener("change", async () => {
+  const file = $("import-file").files[0];
+  if (!file) return;
+  if (!window.XLSX) return toast("The Excel library is still loading, try again in a moment.", true);
+  pendingImport = null;
+  $("import-panel").hidden = false;
+  $("import-summary").innerHTML = "";
+  $("import-actions").hidden = true;
+  importProgress(`Reading ${file.name}...`);
+  try {
+    const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: false, cellNF: true });
+    const plan = parsePlan((name) => sheetGrid(wb, name));
+    const d = plan.data;
+    const current = new Set(state.customers.map((c) => c.name));
+    const incoming = new Set(d.customers.map((c) => c.name));
+    const added = [...incoming].filter((n) => !current.has(n));
+    const dropped = [...current].filter((n) => !incoming.has(n));
+    const list = (names) => esc(names.slice(0, 8).join(", ")) + (names.length > 8 ? ` and ${fmtN(names.length - 8)} more` : "");
+    $("import-summary").innerHTML = `
+      <h3>${esc(file.name)}</h3>
+      <p class="muted">${plan.planDate ? `Plan dated ${esc(fmtDateY(plan.planDate))}. ` : ""}Check the numbers, then select Import. Meetings, notes and test results are kept.</p>
+      <div class="import-facts">
+        <div><span>Customers</span><strong>${fmtN(d.customers.length)}</strong></div>
+        <div><span>Migrations</span><strong>${fmtN(d.migrations.length)}</strong></div>
+        <div><span>VMs</span><strong>${fmtN(d.vms.length)}</strong></div>
+        <div><span>New customers</span><strong>${fmtN(added.length)}</strong></div>
+        <div><span>No longer in plan</span><strong>${fmtN(dropped.length)}</strong></div>
+      </div>
+      ${added.length ? `<p class="import-names"><b>New:</b> ${list(added)}</p>` : ""}
+      ${dropped.length ? `<p class="import-names"><b>No longer in plan:</b> ${list(dropped)}. Their meetings are kept.</p>` : ""}`;
+    pendingImport = { file: file.name, plan };
+    importProgress("");
+    $("import-go").disabled = false;
+  } catch (e) {
+    importProgress(`This file can't be imported: ${e.message}`, true);
+    $("import-go").disabled = true;
+  }
+  $("import-actions").hidden = false;
+});
+
+$("import-go").addEventListener("click", async () => {
+  if (!pendingImport) return;
+  const { file, plan } = pendingImport;
+  const batch = crypto.randomUUID();
+  const chunks = [];
+  for (const kind of KINDS) {
+    const rows = plan.data[kind];
+    for (let i = 0, seq = 0; i < rows.length; i += 2000, seq++) chunks.push({ kind, seq, rows: rows.slice(i, i + 2000) });
+  }
+  for (const id of ["import-go", "import-cancel", "import-btn"]) $(id).disabled = true;
+  try {
+    let done = 0;
+    importProgress("Uploading... 0%");
+    const queue = [...chunks];
+    const worker = async () => {
+      for (let c; (c = queue.shift()); ) {
+        const { error } = await sb.rpc("import_plan_stage", { p_batch: batch, p_kind: c.kind, p_seq: c.seq, p_rows: c.rows });
+        if (error) throw new Error(error.message);
+        importProgress(`Uploading... ${Math.round((++done / chunks.length) * 100)}%`);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    importProgress("Applying the plan...");
+    const { data: counts, error } = await sb.rpc("import_plan_finish", { p_batch: batch, p_source_file: file, p_plan_date: plan.planDate });
+    if (error) throw new Error(/timeout|canceling statement/i.test(error.message)
+      ? "The database took too long. Try again, or use npm run import on your PC."
+      : error.message);
+    closeImport();
+    toast(`Plan imported: ${fmtN(counts.customers)} customers, ${fmtN(counts.vms)} VMs`);
+    await load();
+  } catch (e) {
+    sb.rpc("import_plan_discard", { p_batch: batch }).then(() => {}, () => {});
+    importProgress(`Import failed, nothing was changed. ${e.message}`, true);
+  } finally {
+    $("import-go").disabled = !pendingImport;
+    $("import-cancel").disabled = false;
+    $("import-btn").disabled = false;
+  }
+});
 
 /** Creates the Neon Auth sign-in for a person on the access list. Returns an error message, or null when it worked. */
 async function createSignin(u, password) {

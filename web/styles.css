@@ -465,3 +465,17 @@ dialog input:focus { outline: none; border-color: var(--border-hot); }
   .push-right { margin-left: 0; }
   .cal-item > :last-child { grid-column: 2; }
 }
+
+/* ---------- plan import (admin) ---------- */
+.import-panel { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--tint); padding: 14px 16px; margin-bottom: 16px; }
+.import-panel h3 { font-size: .95rem; font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
+.import-panel .import-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 12px 0; }
+.import-panel .import-facts div { display: flex; flex-direction: column; gap: 2px; }
+.import-panel .import-facts span { font-size: .78rem; color: var(--text-muted); }
+.import-panel .import-facts strong { font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.import-panel .import-names { font-size: .85rem; color: var(--text-muted); margin-top: 4px; }
+.import-panel .import-names b { color: var(--text); font-weight: 600; }
+.import-progress:empty { display: none; }
+.import-progress { margin: 8px 0; }
+.import-progress.err { color: var(--err-fg); }
+.import-actions { display: flex; gap: 8px; flex-wrap: wrap; }

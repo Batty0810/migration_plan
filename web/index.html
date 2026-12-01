@@ -13,7 +13,7 @@
     if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = "dark";
   </script>
   <link rel="stylesheet" href="styles.css">
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -30,6 +30,7 @@
       <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M4 20h16"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M4 20h16"/></symbol>
       <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 8l-4 4 4 4M6 12h10"/></symbol>
       <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/></symbol>
@@ -234,7 +235,18 @@
           </div>
 
           <div class="card">
-            <div class="card-head"><div><h2>Plan imports</h2><p class="muted">Each time the migration plan workbook was loaded</p></div></div>
+            <div class="card-head"><div><h2>Plan imports</h2><p class="muted">Each time the migration plan workbook was loaded</p></div>
+              <button id="import-btn" class="btn btn-primary btn-sm" type="button"><svg class="ico ico-sm"><use href="#i-upload"/></svg>Import plan</button>
+              <input id="import-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+            </div>
+            <div class="import-panel" id="import-panel" hidden>
+              <div id="import-summary"></div>
+              <p class="import-progress muted" id="import-progress" role="status" aria-live="polite"></p>
+              <div class="import-actions" id="import-actions">
+                <button class="btn btn-primary btn-sm" type="button" id="import-go">Import</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="import-cancel">Cancel</button>
+              </div>
+            </div>
             <div class="table-wrap" id="import-rows"></div>
           </div>
         </section>
