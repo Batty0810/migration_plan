@@ -174,18 +174,20 @@
         <section id="view-admin" class="view" hidden>
           <div class="card">
             <div class="card-head"><div><h2>People with access</h2>
-              <p class="muted">Create the sign-in in Neon Auth, then add the email here. "Name in plan" links a person to their customers (Vox account manager or comms contact).</p></div></div>
+              <p class="muted">Add a person with a temporary password and send it to them; they can change it after signing in with the key icon at the top. "Name in plan" links a person to their customers (Vox account manager or comms contact).</p></div></div>
             <div class="table-wrap">
               <table class="data">
-                <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Name in plan</th><th></th></tr></thead>
+                <thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Name in plan</th><th>Sign-in</th><th></th></tr></thead>
                 <tbody id="user-rows"></tbody>
               </table>
             </div>
             <form id="user-form" class="inline-form">
               <input name="email" type="email" required placeholder="name@nymbis.cloud" aria-label="Email">
-              <input name="display_name" placeholder="Full name" aria-label="Name">
+              <input name="display_name" required placeholder="Full name" aria-label="Name">
               <select name="role" aria-label="Role"><option value="editor">Editor (account manager)</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
               <input name="plan_name" list="plan-names" placeholder="Name in plan (optional)" aria-label="Name in plan">
+              <input name="password" required minlength="10" placeholder="Temporary password" aria-label="Temporary password" autocomplete="off">
+              <button class="btn btn-ghost btn-sm" type="button" id="gen-pw">Generate</button>
               <button class="btn btn-primary btn-sm" type="submit"><svg class="ico ico-sm"><use href="#i-plus"/></svg>Add person</button>
             </form>
             <datalist id="plan-names"></datalist>
@@ -234,6 +236,20 @@
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost" id="pw-cancel">Cancel</button>
         <button type="submit" class="btn btn-primary">Save password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="signin-dialog">
+    <form id="signin-form" method="dialog">
+      <h2 id="signin-title">Set a temporary password</h2>
+      <p class="muted" id="signin-text"></p>
+      <label>Temporary password <input id="signin-password" required minlength="10" autocomplete="off"></label>
+      <p id="signin-msg" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="signin-gen">Generate</button>
+        <button type="button" class="btn btn-ghost" id="signin-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="signin-save">Save</button>
       </div>
     </form>
   </dialog>

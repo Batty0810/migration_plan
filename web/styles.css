@@ -195,6 +195,8 @@ table.data input, table.data select { background: transparent; border: 1px solid
 .am-link { background: none; border: 0; padding: 0; cursor: pointer; color: var(--text); text-align: left; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
 .am-link:hover { text-decoration-color: var(--cherry); }
 .cell-warn { color: var(--danger); font-weight: 600; }
+.row-actions { white-space: nowrap; display: flex; gap: 14px; }
+table.data select:disabled { opacity: .6; }
 
 /* ---------- charts ---------- */
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }

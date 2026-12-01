@@ -689,20 +689,58 @@ $("meeting-list").addEventListener("click", (ev) => {
 });
 
 // ---------- admin ----------
+// Sign-ins are Neon Auth (Better Auth) users. The admin plugin's endpoints need the caller's Neon Auth
+// role to be 'admin', which db/migrations/003_signins.sql keeps in step with app_users.
+const authAdmin = () => sb.auth?._betterAuth?.admin;
+const adminErr = (e) => /forbidden|not allowed|unauthori[sz]ed|permission/i.test(`${e?.message} ${e?.code} ${e?.status}`)
+  ? "Your admin rights are not active in Neon Auth yet. Sign out and sign in again, then retry."
+  : e?.message || "Something went wrong.";
+
+function genPassword() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(15));
+  const p = [...bytes].map((b) => chars[b % chars.length]).join("");
+  return `${p.slice(0, 5)}-${p.slice(5, 10)}-${p.slice(10)}`;
+}
+
 async function renderAdmin() {
-  const { data: users, error } = await sb.from("app_users").select("*").order("email");
+  const [{ data: users, error }, signins] = await Promise.all([
+    sb.from("app_users").select("*").order("email"),
+    sb.rpc("admin_signins").then(({ data, error: e }) => (e ? [] : data || [])),
+  ]);
   if (error) return toast(`Could not load users: ${error.message}`, true);
-  state.users = users;
-  $("user-rows").innerHTML = users.map((u) => `<tr data-email="${esc(u.email)}">
+  const byEmail = new Map(signins.map((x) => [x.email, x]));
+  state.users = users.map((u) => ({ ...u, signin: byEmail.get(u.email) || null }));
+  $("user-rows").innerHTML = state.users.map((u) => {
+    const si = u.signin;
+    const status = !si ? `<span class="badge neutral"><span class="status-dot"></span>No sign-in</span>`
+      : si.banned ? `<span class="badge danger">${icon("alert")}Blocked</span>`
+      : `<span class="badge ok">${icon("check")}${si.last_seen ? `Last sign-in ${esc(fmtDate(si.last_seen.slice(0, 10)))}` : "Not used yet"}</span>`;
+    const self = u.email === state.me.email;
+    return `<tr data-email="${esc(u.email)}">
       <td>${esc(u.email)}</td><td>${esc(u.display_name)}</td>
-      <td><select data-field="role">${["admin", "editor", "viewer"].map((r) => `<option ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td><select data-field="role" ${self ? 'disabled title="You can\'t change your own role"' : ""}>${["admin", "editor", "viewer"].map((r) => `<option ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
       <td><input data-field="plan_name" list="plan-names" value="${esc(u.plan_name)}" placeholder="-"></td>
-      <td>${u.email === state.me.email ? "" : `<button class="link-btn" data-act="remove-user">Remove</button>`}</td></tr>`).join("");
+      <td>${status}</td>
+      <td><div class="row-actions">
+        ${si ? `<button class="link-btn" data-act="reset-pw">Reset password</button>` : `<button class="link-btn" data-act="create-signin">Create sign-in</button>`}
+        ${self ? "" : `<button class="link-btn" data-act="remove-user">Remove</button>`}
+      </div></td></tr>`;
+  }).join("");
   $("attendee-admin").innerHTML = state.attendees.map((a) => `<span class="person-chip ${a.active ? "" : "inactive"}">${esc(a.name)}
       <button class="icon-btn" data-attendee="${esc(a.name)}" title="${a.active ? "Remove from the list" : "Add back to the list"}" aria-label="${a.active ? "Deactivate" : "Reactivate"} ${esc(a.name)}">${icon(a.active ? "x" : "plus")}</button></span>`).join("");
   $("import-rows").innerHTML = `<table class="data"><thead><tr><th>Loaded</th><th>Plan date</th><th>File</th><th>By</th><th class="num">Customers</th><th class="num">VMs</th><th class="num">No longer in plan</th></tr></thead><tbody>` +
     state.imports.map((i) => `<tr><td>${esc(fmtWhen(i.imported_at))}</td><td>${esc(fmtDateY(i.plan_date))}</td><td>${esc(i.source_file)}</td><td>${esc(i.imported_by)}</td>
       <td class="num">${fmtN(i.counts.customers)}</td><td class="num">${fmtN(i.counts.vms)}</td><td class="num">${fmtN(i.counts.customers_no_longer_in_plan)}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+/** Creates the Neon Auth sign-in for a person on the access list. Returns an error message, or null when it worked. */
+async function createSignin(u, password) {
+  const admin = authAdmin();
+  if (!admin) return "Sign-in management isn't available in this browser session.";
+  const { error } = await admin.createUser({ email: u.email, password, name: u.display_name || u.email, role: u.role === "admin" ? "admin" : "user" });
+  if (error && !/already exists|already registered|USER_ALREADY_EXISTS/i.test(`${error.message} ${error.code}`)) return adminErr(error);
+  return null;
 }
 
 $("user-rows").addEventListener("change", async (ev) => {
@@ -712,23 +750,77 @@ $("user-rows").addEventListener("change", async (ev) => {
   const { error } = await sb.from("app_users").update({ [field]: ev.target.value.trim() || null }).eq("email", email);
   toast(error ? `Could not save: ${error.message}` : "Saved", !!error);
 });
-$("user-rows").addEventListener("click", async (ev) => {
-  if (ev.target.dataset.act !== "remove-user") return;
-  const email = ev.target.closest("tr").dataset.email;
-  if (!confirm(`Remove access for ${email}?`)) return;
-  const { error } = await sb.from("app_users").delete().eq("email", email);
-  if (error) return toast(`Could not remove: ${error.message}`, true);
-  toast("Access removed");
+
+// Temporary-password dialog, shared by "Create sign-in" and "Reset password".
+let signinTarget = null;
+function openSignin(u, mode) {
+  signinTarget = { u, mode };
+  $("signin-title").textContent = mode === "create" ? "Create sign-in" : "Reset password";
+  $("signin-text").textContent = mode === "create"
+    ? `${u.email} will sign in with this temporary password. Send it to them and ask them to change it with the key icon after signing in.`
+    : `Set a new temporary password for ${u.email}. They are signed out everywhere else.`;
+  $("signin-password").value = genPassword();
+  $("signin-msg").textContent = "";
+  $("signin-save").disabled = false;
+  $("signin-dialog").showModal();
+}
+$("signin-gen").addEventListener("click", () => ($("signin-password").value = genPassword()));
+$("signin-cancel").addEventListener("click", () => $("signin-dialog").close());
+$("signin-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const { u, mode } = signinTarget;
+  const password = $("signin-password").value;
+  $("signin-save").disabled = true;
+  let msg = null;
+  if (mode === "create") {
+    msg = await createSignin(u, password);
+  } else {
+    const { error } = await authAdmin().setUserPassword({ userId: u.signin.user_id, newPassword: password });
+    if (error) msg = adminErr(error);
+    else await authAdmin().revokeUserSessions?.({ userId: u.signin.user_id });
+  }
+  if (msg) { $("signin-msg").textContent = msg; $("signin-save").disabled = false; return; }
+  try { await navigator.clipboard.writeText(password); } catch { /* clipboard blocked */ }
+  $("signin-dialog").close();
+  toast(mode === "create" ? `Sign-in created for ${u.email}. Password copied.` : `Password reset for ${u.email}. Password copied.`);
   renderAdmin();
 });
+
+$("user-rows").addEventListener("click", async (ev) => {
+  const act = ev.target.dataset.act;
+  if (!act) return;
+  const u = state.users.find((x) => x.email === ev.target.closest("tr").dataset.email);
+  if (act === "create-signin") return openSignin(u, "create");
+  if (act === "reset-pw") return openSignin(u, "reset");
+  if (act === "remove-user") {
+    if (!confirm(`Remove ${u.email}? They lose access to the dashboard${u.signin ? " and their sign-in is deleted" : ""}. Meetings they recorded are kept.`)) return;
+    if (u.signin) {
+      const { error } = await authAdmin().removeUser({ userId: u.signin.user_id });
+      if (error) return toast(`Could not delete the sign-in: ${adminErr(error)}`, true);
+    }
+    const { error } = await sb.from("app_users").delete().eq("email", u.email);
+    if (error) return toast(`Could not remove: ${error.message}`, true);
+    toast(`${u.email} removed`);
+    renderAdmin();
+  }
+});
+
+$("gen-pw").addEventListener("click", () => ($("user-form").elements.password.value = genPassword()));
 $("user-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const f = Object.fromEntries(new FormData(ev.target));
+  const form = ev.target;
+  const f = Object.fromEntries(new FormData(form));
   const row = { email: f.email.trim().toLowerCase(), display_name: f.display_name.trim() || null, role: f.role, plan_name: f.plan_name.trim() || null };
   const { error } = await sb.from("app_users").insert(row);
-  if (error) return toast(`Could not add: ${error.message}`, true);
-  ev.target.reset();
-  toast(`${row.email} added`);
+  if (error) return toast(`Could not add: ${/duplicate|unique/i.test(error.message) ? "that email is already on the list" : error.message}`, true);
+  const msg = await createSignin(row, f.password);
+  if (msg) {
+    toast(`${row.email} was added, but the sign-in could not be created: ${msg}`, true);
+  } else {
+    try { await navigator.clipboard.writeText(f.password); } catch { /* clipboard blocked */ }
+    toast(`${row.email} added. Temporary password copied.`);
+  }
+  form.reset();
   renderAdmin();
 });
 $("attendee-admin").addEventListener("click", async (ev) => {
@@ -836,6 +928,10 @@ async function onSession(session) {
     return showGate("No access yet", `You are signed in as ${user.email}, but this account has not been given access. Ask the dashboard admin to add you.`, false);
   }
   state.me = me;
+  if (me.role === "admin") {
+    const { data: claimed } = await sb.rpc("claim_auth_admin");
+    if (claimed) await sb.auth?._betterAuth?.getSession?.({ query: { disableCookieCache: true } });
+  }
   $("gate").hidden = true;
   document.querySelector(".side-nav").hidden = false;
   document.querySelector('[data-view="admin"]').hidden = !isAdmin();
