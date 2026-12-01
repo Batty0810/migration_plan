@@ -318,6 +318,8 @@ details.more[open] > summary { margin-bottom: 8px; }
 .verify-form .error, .verify-form .link-btn { flex-basis: 100%; text-align: center; }
 .stack { display: grid; gap: 12px; }
 .push-left { margin-right: auto; }
+.diag { font-size: .72rem; color: var(--text-dim); margin: 0; word-break: break-all; }
+.diag:empty { display: none; }
 .gate-card h2 { font-size: 1.6rem; font-weight: 600; font-variation-settings: 'wdth' 125; }
 
 /* ---------- dialogs ---------- */

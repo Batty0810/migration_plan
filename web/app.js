@@ -915,6 +915,7 @@ function setGate(mode, title, text) {
   $("gate-signin").hidden = mode !== "signed-out";
   $("verify-form").hidden = mode !== "verify";
   $("gate-signout").hidden = !["verify", "no-access"].includes(mode);
+  $("gate-diag").textContent = "";
   $("gate").hidden = false;
   document.querySelectorAll(".view").forEach((s) => (s.hidden = true));
   document.querySelector(".side-nav").hidden = true;
@@ -943,7 +944,12 @@ async function onSession(session, force = false) {
 
   const { data: me, error } = await sb.from("app_users").select("*").eq("email", user.email.toLowerCase()).maybeSingle();
   if (error || !me) {
-    return setGate("no-access", "No access yet", `You are signed in as ${user.email}, but this email has not been given access. Ask the dashboard admin to add you.`);
+    setGate("no-access", "No access yet", `You are signed in as ${user.email}, but this email has not been given access. Ask the dashboard admin to add you.`);
+    // Diagnostic line for the admin: what the database saw for this request.
+    const who = await sb.rpc("whoami");
+    $("gate-diag").textContent = `Details: ${error ? `${error.code || ""} ${error.message}` : "no access entry"} · ${who.error ? `whoami failed: ${who.error.message}` : JSON.stringify(who.data)}`;
+    console.warn("access check", { error, who });
+    return;
   }
   state.me = me;
   if (me.role === "admin") {
