@@ -107,6 +107,7 @@ async function load() {
       const dates = (k) => c.migrations.map((m) => m[k]).filter(Boolean).sort();
       c.notify_by = dates("notify_by")[0] || null;
       c.first_cutover = dates("cutover_from")[0] || null;
+      c.prep_from = dates("preparation_from")[0] || null;
       c.last_cutover = dates("cutover_until").at(-1) || null;
       c.vm_count = c.migrations.reduce((t, m) => t + (m.vm_count || 0), 0);
       c.data_tb = c.migrations.reduce((t, m) => t + Number(m.data_tb || 0), 0);
@@ -167,14 +168,14 @@ function renderDashboard() {
   const soon = cs.filter((c) => c.urgency === "soon").length;
   const migs = cs.reduce((t, c) => t + c.migrations.length, 0);
 
-  const kpi = (label, value, sub, tone = "", ic = "") =>
-    `<div class="kpi ${tone}"><div class="kpi-label">${ic ? icon(ic) : ""}${label}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${sub}</div></div>`;
+  const kpi = (label, value, sub, tone = "", ic = "", notify = "") =>
+    `<${notify ? `button type="button" data-notify="${notify}"` : "div"} class="kpi ${tone} ${notify ? "kpi-link" : ""}"><div class="kpi-label">${ic ? icon(ic) : ""}${label}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${sub}</div></${notify ? "button" : "div"}>`;
   $("kpis").innerHTML = [
     kpi("Customers", fmtN(n), `${plural(migs, "migration")} · ${plural(state.vms.length, "VM")}`, "is-hero"),
     kpi("Meetings booked", fmtN(booked), `${pct(n ? booked / n : 0)} of customers`, "", "calendar"),
     kpi("Meetings held", fmtN(held), `${pct(n ? held / n : 0)} of customers`, "is-ok", "check"),
-    kpi("Notice overdue", fmtN(overdue), "Notify-by date passed, no meeting held", overdue ? "is-danger" : "", "alert"),
-    kpi(`Notice due in ${SOON_DAYS} days`, fmtN(soon), "No meeting held yet", soon ? "is-warn" : "", "clock"),
+    kpi("Notice overdue", fmtN(overdue), "Notify-by date passed, no meeting held", overdue ? "is-danger" : "", "alert", "overdue"),
+    kpi(`Notice due in ${SOON_DAYS} days`, fmtN(soon), "No meeting held yet", soon ? "is-warn" : "", "clock", "d14"),
   ].join("");
 
   const rows = amSummary();
@@ -398,22 +399,87 @@ function fillFilterOptions() {
   set("m-am", "All account managers", ams);
   set("m-attendee", "All Nymbis attendees", state.attendees.map((a) => a.name));
   $("f-mine").hidden = !state.me?.plan_name;
+  fillNotifyOptions();
   $("plan-names").innerHTML = opts([...new Set(state.customers.flatMap((c) => [c.account_manager, c.comms_contact]).filter(Boolean))].sort());
+}
+
+// "Notify by" choices: overdue, next 14 / 30 days, then each week that has customers (with counts).
+function fillNotifyOptions() {
+  const t = todayIso();
+  const open = state.customers.filter((c) => c.notify_by && c.state !== "held");
+  const count = (fn) => open.filter(fn).length;
+  const weeks = new Map();
+  for (const c of state.customers) if (c.notify_by) {
+    const w = mondayOf(c.notify_by);
+    weeks.set(w, (weeks.get(w) || 0) + 1);
+  }
+  const quick = [
+    ["overdue", `Overdue, no meeting held (${count((c) => c.notify_by < t)})`],
+    ["d14", `Next 14 days (${count((c) => c.notify_by >= t && c.notify_by <= addDays(t, 14))})`],
+    ["d30", `Next 30 days (${count((c) => c.notify_by >= t && c.notify_by <= addDays(t, 30))})`],
+  ];
+  const v = $("f-notify").value;
+  $("f-notify").innerHTML = `<option value="">Any date</option>` +
+    quick.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("") +
+    `<optgroup label="Week starting">` +
+    [...weeks].sort(([a], [b]) => a.localeCompare(b)).map(([w, n]) => `<option value="w:${w}">${esc(fmtDateY(w))} (${n})</option>`).join("") +
+    `</optgroup>`;
+  $("f-notify").value = v;
+}
+
+function notifyMatch(c, sel, from, until) {
+  if (!sel && !from && !until) return true;
+  const d = c.notify_by;
+  if (!d) return false;
+  if (from && d < from) return false;
+  if (until && d > until) return false;
+  const t = todayIso();
+  if (sel === "overdue") return d < t && c.state !== "held";
+  if (sel === "d14") return d >= t && d <= addDays(t, 14);
+  if (sel === "d30") return d >= t && d <= addDays(t, 30);
+  if (sel.startsWith("w:")) return d >= sel.slice(2) && d <= addDays(sel.slice(2), 6);
+  return true;
 }
 
 function filtered() {
   const q = $("f-search").value.trim().toLowerCase();
-  const am = $("f-am").value, ms = $("f-meeting").value, urg = $("f-urgency").value, to = $("f-to").value, type = $("f-type").value;
+  const am = $("f-am").value, ms = $("f-meeting").value, to = $("f-to").value, type = $("f-type").value;
+  const nsel = $("f-notify").value, from = $("f-from").value, until = $("f-until").value, sort = $("f-sort").value;
   const mine = $("f-mine").getAttribute("aria-pressed") === "true" && state.me?.plan_name;
+  const key = { notify: "notify_by", cutover: "first_cutover" }[sort];
   return state.customers.filter((c) =>
     (!q || c.search.includes(q)) &&
     (!am || c.am === am) &&
     (!ms || c.state === ms) &&
-    (!urg || c.urgency === urg) &&
+    notifyMatch(c, nsel, from, until) &&
     (!to || c.migrations.some((m) => m.moves_to === to)) &&
     (!type || c.customer_type === type) &&
     (!mine || c.account_manager === mine || c.comms_contact === mine)
-  ).sort((a, b) => (a.state === "held") - (b.state === "held") || (a.notify_by || "9").localeCompare(b.notify_by || "9") || a.name.localeCompare(b.name));
+  ).sort((a, b) => key
+    // customers whose meeting is already held drop to the bottom, so the list reads "who to meet next"
+    ? (a.state === "held") - (b.state === "held") || (a[key] || "9").localeCompare(b[key] || "9") || a.name.localeCompare(b.name)
+    : a.name.localeCompare(b.name));
+}
+
+function relDays(iso) {
+  const d = daysBetween(todayIso(), iso);
+  if (d === 0) return "today";
+  if (d === 1) return "tomorrow";
+  if (d === -1) return "yesterday";
+  return d > 0 ? `in ${d} days` : `${-d} days ago`;
+}
+
+function keyDates(c) {
+  const notifyTone = c.urgency === "overdue" ? "danger" : c.urgency === "soon" ? "warn" : c.state === "held" ? "ok" : "";
+  const notifySub = !c.notify_by ? "" : c.state === "held" ? "Meeting held" : c.urgency === "overdue" ? `${-daysBetween(todayIso(), c.notify_by)} days overdue` : relDays(c.notify_by);
+  const cut = !c.first_cutover ? "-" : c.first_cutover === c.last_cutover ? fmtDateY(c.first_cutover) : `${fmtDate(c.first_cutover)} – ${fmtDateY(c.last_cutover)}`;
+  const tile = (label, value, sub, tone = "", ic = "") => `<div class="kd ${tone}">
+      <span class="kd-label">${ic ? icon(ic) : ""}${label}</span><span class="kd-date">${esc(value)}</span>${sub ? `<span class="kd-sub">${esc(sub)}</span>` : ""}</div>`;
+  return `<div class="key-dates">
+    ${tile("Notify customer by", c.notify_by ? fmtDateY(c.notify_by) : "-", notifySub, notifyTone, c.state === "held" ? "check" : c.urgency === "overdue" ? "alert" : "clock")}
+    ${tile("Preparation from", c.prep_from ? fmtDateY(c.prep_from) : "-", c.prep_from ? relDays(c.prep_from) : "")}
+    ${tile("Cutover", cut, c.first_cutover ? relDays(c.first_cutover) : "")}
+  </div>`;
 }
 
 function stateBadge(c) {
@@ -424,12 +490,6 @@ function stateBadge(c) {
   }
   return `<span class="badge neutral"><span class="status-dot"></span>Not booked</span>`;
 }
-function urgencyBadge(c) {
-  if (c.urgency === "overdue") return `<span class="badge danger">${icon("alert")}Notice overdue (${esc(fmtDate(c.notify_by))})</span>`;
-  if (c.urgency === "soon") return `<span class="badge warn">${icon("clock")}Notify by ${esc(fmtDate(c.notify_by))}</span>`;
-  return "";
-}
-
 function custCard(c) {
   const meta = [
     c.accounts?.length ? `Account ${c.accounts.map(esc).join(", ")}` : "",
@@ -439,12 +499,15 @@ function custCard(c) {
     c.reseller ? `Reseller ${esc(c.reseller)}` : "",
   ].filter(Boolean).join(" · ");
 
+  const multi = c.migrations.length > 1;
   const dests = c.migrations.map((m) => {
     const know = (m.things_to_know || "").split(/;\s*/).filter(Boolean);
     const kv = [
-      ["Notify by", fmtDateY(m.notify_by)],
-      ["Preparation", fmtDateY(m.preparation_from)],
-      ["Cutover", m.cutover_from === m.cutover_until ? fmtDateY(m.cutover_from) : `${fmtDate(m.cutover_from)} – ${fmtDateY(m.cutover_until)}`],
+      ...(multi ? [
+        ["Notify by", fmtDateY(m.notify_by)],
+        ["Preparation", fmtDateY(m.preparation_from)],
+        ["Cutover", m.cutover_from === m.cutover_until ? fmtDateY(m.cutover_from) : `${fmtDate(m.cutover_from)} – ${fmtDateY(m.cutover_until)}`],
+      ] : []),
       ["Window", m.cutover_window],
       ["Hypercare until", fmtDateY(m.hypercare_until)],
       ["DR re-protected", fmtDateY(m.dr_reprotected_by)],
@@ -461,8 +524,9 @@ function custCard(c) {
   return `<article class="cust" data-id="${c.id}">
     <div class="cust-head">
       <div><div class="cust-name">${esc(c.name)}</div><div class="cust-meta">${meta}</div></div>
-      <div class="cust-badges">${urgencyBadge(c)}${stateBadge(c)}</div>
+      <div class="cust-badges">${stateBadge(c)}</div>
     </div>
+    ${keyDates(c)}
     <div class="dest-grid">${dests}</div>
     <details class="more" data-plan><summary>${icon("chevron")}VMs and migration steps</summary><div class="plan-body"><p class="muted">Loading...</p></div></details>
     <div class="meetings">${meetingsBlock(c)}</div>
@@ -627,7 +691,7 @@ function afterMeetingChange(c, msg) {
   toast(msg);
 }
 
-["f-search", "f-am", "f-meeting", "f-urgency", "f-to", "f-type"].forEach((id) =>
+["f-search", "f-am", "f-meeting", "f-notify", "f-from", "f-until", "f-sort", "f-to", "f-type"].forEach((id) =>
   $(id).addEventListener(id === "f-search" ? "input" : "change", () => { state.shown = PAGE; renderCustomers(); }));
 $("f-mine").addEventListener("click", () => {
   const on = $("f-mine").getAttribute("aria-pressed") !== "true";
@@ -636,12 +700,21 @@ $("f-mine").addEventListener("click", () => {
   renderCustomers();
 });
 $("f-clear").addEventListener("click", () => {
-  ["f-search", "f-am", "f-meeting", "f-urgency", "f-to", "f-type"].forEach((id) => ($(id).value = ""));
+  ["f-search", "f-am", "f-meeting", "f-notify", "f-from", "f-until", "f-to", "f-type"].forEach((id) => ($(id).value = ""));
+  $("f-sort").value = "notify";
   $("f-mine").setAttribute("aria-pressed", "false");
   state.shown = PAGE;
   renderCustomers();
 });
 $("more-btn").addEventListener("click", () => { state.shown += PAGE; renderCustomers(); });
+$("kpis").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-notify]");
+  if (!b) return;
+  $("f-clear").click();
+  $("f-notify").value = b.dataset.notify;
+  renderCustomers();
+  showView("customers");
+});
 $("am-rows").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-am]");
   if (!b) return;
@@ -965,6 +1038,11 @@ async function onSession(session, force = false) {
   if (!TITLES[v] || (v === "admin" && !isAdmin())) v = "dashboard";
   showView(v);
   await load();
+  if (me.plan_name && !state.mineDefaulted) {
+    state.mineDefaulted = true;
+    $("f-mine").setAttribute("aria-pressed", "true");
+    renderCustomers();
+  }
 }
 
 // --- confirm email ---

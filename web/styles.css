@@ -253,6 +253,24 @@ details.as-table summary { cursor: pointer; color: var(--text-muted); }
 .cust-name { font-weight: 600; font-size: 1rem; }
 .cust-meta { color: var(--text-muted); font-size: .8rem; margin-top: 2px; }
 .cust-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+/* key dates on a customer card: notify by, preparation, cutover */
+.key-dates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.kd { display: grid; gap: 2px; padding: 10px 14px; border-radius: var(--radius-md); background: rgba(255, 255, 255, .05); border: 1px solid var(--border); }
+.kd-label { display: flex; align-items: center; gap: 6px; font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.kd-date { font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kd-sub { font-size: .78rem; color: var(--text-muted); }
+.kd.danger { border-color: rgba(255, 26, 64, .5); background: rgba(255, 26, 64, .1); }
+.kd.danger .kd-label, .kd.danger .kd-sub { color: #FF7A90; }
+.kd.warn { border-color: rgba(255, 88, 60, .45); background: rgba(255, 88, 60, .08); }
+.kd.warn .kd-label, .kd.warn .kd-sub { color: #FF9A86; }
+.kd.ok .kd-label, .kd.ok .kd-sub { color: var(--ok); }
+.date-filters { margin-top: -2px; }
+.field-inline { display: inline-flex; align-items: center; gap: 8px; font-size: .8rem; color: var(--text-muted); }
+.field-inline select { min-width: 200px; }
+.field-inline input[type=date] { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 9px; color-scheme: dark; }
+.push-right { margin-left: auto; }
+.kpi-link { text-align: left; cursor: pointer; font: inherit; color: inherit; transition: border-color var(--dur-fast); }
+.kpi-link:hover { border-color: var(--border-hot); }
 .dest-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .dest { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; font-size: .82rem; display: grid; gap: 4px; }
 .dest-title { font-weight: 600; font-size: .85rem; }
@@ -353,5 +371,9 @@ dialog input:focus { outline: none; border-color: var(--border-hot); }
   .user-menu { border-left: 0; padding-left: 0; }
   .filters select, .filters .search { min-width: 0; flex: 1 1 100%; }
   .cal-item { grid-template-columns: 56px 1fr; }
+  .key-dates { grid-template-columns: minmax(0, 1fr); }
+  .field-inline { flex: 1 1 100%; }
+  .field-inline select, .field-inline input[type=date] { flex: 1; min-width: 0; }
+  .push-right { margin-left: 0; }
   .cal-item > :last-child { grid-column: 2; }
 }

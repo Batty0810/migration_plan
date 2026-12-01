@@ -153,13 +153,22 @@
               <option value="scheduled">Booked, not yet held</option>
               <option value="held">Held</option>
             </select>
-            <select id="f-urgency" aria-label="Notice deadline">
-              <option value="">Any notice deadline</option>
-              <option value="overdue">Notice overdue</option>
-              <option value="soon">Notice due in 14 days</option>
-            </select>
             <select id="f-to" aria-label="Destination"><option value="">All destinations</option></select>
             <select id="f-type" aria-label="Customer type"><option value="">All customer types</option></select>
+          </div>
+          <div class="filters date-filters">
+            <label class="field-inline">Notify by
+              <select id="f-notify" aria-label="Notify customer by"><option value="">Any date</option></select>
+            </label>
+            <label class="field-inline">From <input id="f-from" type="date" aria-label="Notify by, from"></label>
+            <label class="field-inline">To <input id="f-until" type="date" aria-label="Notify by, to"></label>
+            <label class="field-inline push-right">Sort
+              <select id="f-sort" aria-label="Sort">
+                <option value="notify">Notify-by date, earliest first</option>
+                <option value="cutover">Cutover date, earliest first</option>
+                <option value="name">Customer name</option>
+              </select>
+            </label>
           </div>
           <div class="filter-meta"><span id="f-count" class="muted"></span><button id="f-mine" class="chip" type="button" hidden aria-pressed="false">My customers</button><button id="f-clear" class="link-btn" type="button">Clear filters</button></div>
           <p id="readonly-note" class="note" hidden>You have view-only access. Account managers book and update meetings.</p>
