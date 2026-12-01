@@ -88,8 +88,8 @@
               <button id="setup-btn" class="btn btn-outline" type="button">First time? Set up your account</button>
             </div>
             <form id="verify-form" class="verify-form" hidden>
-              <input id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="Code" aria-label="6-digit code from the email">
-              <button class="btn btn-primary" type="submit">Confirm</button>
+              <input id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="Code" aria-label="6-digit code from the email">
+              <button class="btn btn-primary" type="submit" id="verify-submit">Confirm</button>
               <p id="verify-msg" class="error" role="alert"></p>
               <button id="verify-resend" class="link-btn" type="button">Send a new code</button>
             </form>
@@ -269,7 +269,7 @@
       <button type="button" class="btn btn-primary" id="reset-send">Email me a code</button>
       <div id="reset-step2" class="stack" hidden>
         <p class="muted">Enter the 6-digit code from the email and choose a new password.</p>
-        <label>Code <input id="reset-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <label>Code <input id="reset-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12"></label>
         <label>New password <input id="reset-new" type="password" minlength="10" autocomplete="new-password"></label>
         <label>Confirm new password <input id="reset-confirm" type="password" minlength="10" autocomplete="new-password"></label>
       </div>

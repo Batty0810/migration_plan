@@ -788,6 +788,7 @@ async function renderAdmin() {
     const si = u.signin;
     const status = !si ? `<span class="badge neutral"><span class="status-dot"></span>No sign-in</span>`
       : si.banned ? `<span class="badge danger">${icon("alert")}Blocked</span>`
+      : !si.email_verified ? `<span class="badge warn">${icon("clock")}Email not confirmed</span>`
       : `<span class="badge ok">${icon("check")}${si.last_seen ? `Last sign-in ${esc(fmtDate(si.last_seen.slice(0, 10)))}` : "Not used yet"}</span>`;
     const self = u.email === state.me.email;
     return `<tr data-email="${esc(u.email)}">
@@ -796,6 +797,7 @@ async function renderAdmin() {
       <td><input data-field="plan_name" list="plan-names" value="${esc(u.plan_name)}" placeholder="-"></td>
       <td>${status}</td>
       <td><div class="row-actions">
+        ${si && !si.email_verified ? `<button class="link-btn" data-act="confirm-email">Confirm email</button>` : ""}
         ${si ? `<button class="link-btn" data-act="reset-pw">Reset password</button>` : `<button class="link-btn" data-act="create-signin">Create sign-in</button>`}
         ${self ? "" : `<button class="link-btn" data-act="remove-user">Remove</button>`}
       </div></td></tr>`;
@@ -864,6 +866,13 @@ $("user-rows").addEventListener("click", async (ev) => {
   if (!act) return;
   const u = state.users.find((x) => x.email === ev.target.closest("tr").dataset.email);
   if (act === "create-signin") return openSignin(u, "create");
+  if (act === "confirm-email") {
+    if (!confirm(`Confirm ${u.email} without the emailed code? Only do this if you know this person set up the account.`)) return;
+    const { error } = await sb.rpc("admin_confirm_email", { target: u.email });
+    if (error) return toast(`Could not confirm: ${error.message}`, true);
+    toast(`${u.email} confirmed. They can sign in now.`);
+    return renderAdmin();
+  }
   if (act === "reset-pw") return openSignin(u, "reset");
   if (act === "remove-user") {
     if (!confirm(`Remove ${u.email}? They lose access to the dashboard${u.signin ? " and their sign-in is deleted" : ""}. Meetings they recorded are kept.`)) return;
@@ -981,6 +990,8 @@ $("refresh-btn").addEventListener("click", async () => {
 // a confirmed email (6-digit code from Neon Auth) and that email on the access list (app_users).
 const ba = () => sb.auth?._betterAuth;
 const msgOf = (e, fallback) => e?.message || fallback;
+const codeOf = (v) => String(v || "").replace(/\D/g, "").slice(-6);
+const netMsg = (e) => `Couldn't reach the sign-in service (${e?.message || "network error"}). Check your connection, or try another browser, then try again.`;
 
 function setGate(mode, title, text) {
   $("gate-title").textContent = title;
@@ -1011,9 +1022,11 @@ async function onSession(session, force = false) {
   if (!user) return setGate("signed-out", "Sign in to continue", "This dashboard is only available to approved Nymbis users.");
 
   // Confirmed email? (Better Auth's own session has emailVerified.)
-  const full = await ba()?.getSession?.({ query: { disableCookieCache: true } });
-  const verified = full?.data?.user?.emailVerified ?? !!(user.email_confirmed_at || user.confirmed_at);
-  if (!verified) return showVerify(user.email);
+  if (state.justVerified !== user.email) {
+    const full = await ba()?.getSession?.({ query: { disableCookieCache: true } });
+    const verified = full?.data?.user?.emailVerified ?? !!(user.email_confirmed_at || user.confirmed_at);
+    if (!verified) return showVerify(user.email);
+  }
 
   const { data: me, error } = await sb.from("app_users").select("*").eq("email", user.email.toLowerCase()).maybeSingle();
   if (error || !me) {
@@ -1048,9 +1061,14 @@ async function onSession(session, force = false) {
 // --- confirm email ---
 let verifyEmail = null;
 async function sendVerifyCode(email) {
-  const { error } = await ba().emailOtp.sendVerificationOtp({ email, type: "email-verification" });
-  $("verify-msg").textContent = error ? msgOf(error, "Could not send the code.") : "";
-  return !error;
+  try {
+    const { error } = await ba().emailOtp.sendVerificationOtp({ email, type: "email-verification" });
+    $("verify-msg").textContent = error ? msgOf(error, "Could not send the code.") : "";
+    return !error;
+  } catch (e) {
+    $("verify-msg").textContent = netMsg(e);
+    return false;
+  }
 }
 async function showVerify(email) {
   setGate("verify", "Confirm your email", `We sent a 6-digit code to ${email}. Enter it below. It can take a minute to arrive; check junk mail too.`);
@@ -1063,10 +1081,29 @@ async function showVerify(email) {
 }
 $("verify-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const { error } = await ba().emailOtp.verifyEmail({ email: verifyEmail, otp: $("verify-code").value.trim() });
-  if (error) { $("verify-msg").textContent = msgOf(error, "That code didn't work. Check it, or send a new one."); return; }
-  toast("Email confirmed");
-  await refreshSession();
+  const otp = codeOf($("verify-code").value);
+  if (otp.length !== 6) { $("verify-msg").textContent = "Enter the 6-digit code from the email."; return; }
+  const btn = $("verify-submit");
+  btn.disabled = true;
+  btn.textContent = "Checking...";
+  $("verify-msg").textContent = "";
+  try {
+    const { error } = await ba().emailOtp.verifyEmail({ email: verifyEmail, otp });
+    if (error) {
+      $("verify-msg").textContent = /attempt|expired|invalid/i.test(`${error.message} ${error.code}`)
+        ? "That code didn't work or has expired. Select Send a new code and use the newest email."
+        : msgOf(error, "That code didn't work. Check it, or send a new one.");
+      return;
+    }
+    toast("Email confirmed");
+    state.justVerified = verifyEmail;
+    await refreshSession();
+  } catch (e) {
+    $("verify-msg").textContent = netMsg(e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Confirm";
+  }
 });
 $("verify-resend").addEventListener("click", async () => {
   if (await sendVerifyCode(verifyEmail)) toast("New code sent");
@@ -1152,7 +1189,7 @@ $("reset-form").addEventListener("submit", async (ev) => {
   if ($("reset-step2").hidden) return $("reset-send").click();
   const password = $("reset-new").value;
   if (password !== $("reset-confirm").value) { $("reset-msg").textContent = "The passwords do not match."; return; }
-  const { error } = await ba().emailOtp.resetPassword({ email: resetEmail, otp: $("reset-code").value.trim(), password });
+  const { error } = await ba().emailOtp.resetPassword({ email: resetEmail, otp: codeOf($("reset-code").value), password });
   if (error) { $("reset-msg").textContent = msgOf(error, "That code didn't work. Check it, or send a new one."); return; }
   $("reset-dialog").close();
   toast("Password changed");
