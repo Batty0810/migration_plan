@@ -738,7 +738,7 @@ async function renderAdmin() {
 async function createSignin(u, password) {
   const admin = authAdmin();
   if (!admin) return "Sign-in management isn't available in this browser session.";
-  const { error } = await admin.createUser({ email: u.email, password, name: u.display_name || u.email, role: u.role === "admin" ? "admin" : "user" });
+  const { error } = await admin.createUser({ email: u.email, password, name: u.display_name || u.email, role: u.role === "admin" ? "admin" : "user", data: { emailVerified: true } });
   if (error && !/already exists|already registered|USER_ALREADY_EXISTS/i.test(`${error.message} ${error.code}`)) return adminErr(error);
   return null;
 }
@@ -904,33 +904,51 @@ $("refresh-btn").addEventListener("click", async () => {
 });
 
 // ---------- auth ----------
-function showGate(title, text, button = true) {
+// Neon Auth (Better Auth). Anyone can create an account, so access needs two things:
+// a confirmed email (6-digit code from Neon Auth) and that email on the access list (app_users).
+const ba = () => sb.auth?._betterAuth;
+const msgOf = (e, fallback) => e?.message || fallback;
+
+function setGate(mode, title, text) {
   $("gate-title").textContent = title;
   $("gate-text").textContent = text;
-  $("gate-btn").hidden = !button;
+  $("gate-signin").hidden = mode !== "signed-out";
+  $("verify-form").hidden = mode !== "verify";
+  $("gate-signout").hidden = !["verify", "no-access"].includes(mode);
   $("gate").hidden = false;
   document.querySelectorAll(".view").forEach((s) => (s.hidden = true));
   document.querySelector(".side-nav").hidden = true;
   ["refresh-btn", "export-btn"].forEach((id) => ($(id).hidden = true));
 }
 
-async function onSession(session) {
+/** Re-reads the session from Neon Auth (bypassing caches) and routes the user. */
+async function refreshSession() {
+  const { data } = await sb.auth.getSession({ forceFetch: true });
+  await onSession(data?.session, true);
+}
+
+async function onSession(session, force = false) {
   const user = session?.user || null;
-  if (user && state.user && user.email === state.user.email) return; // same user, already handled
+  if (!force && user && state.user && user.email === state.user.email && state.loaded) return;
   state.user = user;
   state.loaded = false;
   $("user-menu").hidden = !user;
   $("user-email").textContent = user?.email || "";
-  if (!user) return showGate("Sign in to continue", "This dashboard is only available to approved Nymbis users.");
+  if (!user) return setGate("signed-out", "Sign in to continue", "This dashboard is only available to approved Nymbis users.");
+
+  // Confirmed email? (Better Auth's own session has emailVerified.)
+  const full = await ba()?.getSession?.({ query: { disableCookieCache: true } });
+  const verified = full?.data?.user?.emailVerified ?? !!(user.email_confirmed_at || user.confirmed_at);
+  if (!verified) return showVerify(user.email);
 
   const { data: me, error } = await sb.from("app_users").select("*").eq("email", user.email.toLowerCase()).maybeSingle();
   if (error || !me) {
-    return showGate("No access yet", `You are signed in as ${user.email}, but this account has not been given access. Ask the dashboard admin to add you.`, false);
+    return setGate("no-access", "No access yet", `You are signed in as ${user.email}, but this email has not been given access. Ask the dashboard admin to add you.`);
   }
   state.me = me;
   if (me.role === "admin") {
     const { data: claimed } = await sb.rpc("claim_auth_admin");
-    if (claimed) await sb.auth?._betterAuth?.getSession?.({ query: { disableCookieCache: true } });
+    if (claimed) await ba()?.getSession?.({ query: { disableCookieCache: true } });
   }
   $("gate").hidden = true;
   document.querySelector(".side-nav").hidden = false;
@@ -943,6 +961,35 @@ async function onSession(session) {
   await load();
 }
 
+// --- confirm email ---
+let verifyEmail = null;
+async function sendVerifyCode(email) {
+  const { error } = await ba().emailOtp.sendVerificationOtp({ email, type: "email-verification" });
+  $("verify-msg").textContent = error ? msgOf(error, "Could not send the code.") : "";
+  return !error;
+}
+async function showVerify(email) {
+  setGate("verify", "Confirm your email", `We sent a 6-digit code to ${email}. Enter it below. It can take a minute to arrive; check junk mail too.`);
+  $("verify-code").value = "";
+  if (verifyEmail !== email) {
+    verifyEmail = email;
+    await sendVerifyCode(email);
+  }
+  $("verify-code").focus();
+}
+$("verify-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const { error } = await ba().emailOtp.verifyEmail({ email: verifyEmail, otp: $("verify-code").value.trim() });
+  if (error) { $("verify-msg").textContent = msgOf(error, "That code didn't work. Check it, or send a new one."); return; }
+  toast("Email confirmed");
+  await refreshSession();
+});
+$("verify-resend").addEventListener("click", async () => {
+  if (await sendVerifyCode(verifyEmail)) toast("New code sent");
+});
+$("gate-signout").addEventListener("click", () => $("signout-btn").click());
+
+// --- sign in ---
 function openLogin() {
   $("login-error").textContent = "";
   $("login-dialog").showModal();
@@ -953,18 +1000,83 @@ $("login-cancel").addEventListener("click", () => $("login-dialog").close());
 $("login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   $("login-error").textContent = "";
-  const { data, error } = await sb.auth.signInWithPassword({ email: $("login-email").value.trim(), password: $("login-password").value });
-  if (error) { $("login-error").textContent = "Sign-in failed. Check your email and password."; return; }
+  const { data, error } = await sb.auth.signInWithPassword({ email: $("login-email").value.trim().toLowerCase(), password: $("login-password").value });
+  if (error) { $("login-error").textContent = "Sign-in failed. Check your email and password, or use Forgot password."; return; }
   $("login-dialog").close();
   $("login-password").value = "";
-  onSession(data.session);
+  onSession(data.session, true);
 });
 $("signout-btn").addEventListener("click", async () => {
   await sb.auth.signOut();
-  state.user = null; state.me = null; state.loaded = false;
+  state.user = null; state.me = null; state.loaded = false; verifyEmail = null;
   onSession(null);
 });
 
+// --- set up an account (first time) ---
+$("setup-btn").addEventListener("click", () => {
+  $("setup-form").reset();
+  $("setup-msg").textContent = "";
+  $("setup-dialog").showModal();
+});
+$("setup-cancel").addEventListener("click", () => $("setup-dialog").close());
+$("setup-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = Object.fromEntries(new FormData(ev.target));
+  if (f.password !== f.confirm) { $("setup-msg").textContent = "The passwords do not match."; return; }
+  const email = f.email.trim().toLowerCase();
+  const { error } = await ba().signUp.email({ email, password: f.password, name: f.name.trim() });
+  if (error) {
+    $("setup-msg").textContent = /exist/i.test(`${error.message} ${error.code}`)
+      ? "There is already an account for this email. Sign in, or use Forgot password."
+      : msgOf(error, "Could not create the account.");
+    return;
+  }
+  $("setup-dialog").close();
+  // Sign-up signs in straight away; the email still has to be confirmed before any data shows.
+  const { data } = await sb.auth.signInWithPassword({ email, password: f.password });
+  if (data?.session) await onSession(data.session, true);
+  else await refreshSession();
+});
+
+// --- forgot password (code by email) ---
+let resetEmail = null;
+$("forgot-btn").addEventListener("click", () => {
+  $("login-dialog").close();
+  $("reset-form").reset();
+  $("reset-msg").textContent = "";
+  $("reset-step2").hidden = true;
+  $("reset-send").hidden = false;
+  $("reset-email").value = $("login-email").value;
+  $("reset-dialog").showModal();
+});
+$("reset-cancel").addEventListener("click", () => $("reset-dialog").close());
+$("reset-send").addEventListener("click", async () => {
+  resetEmail = $("reset-email").value.trim().toLowerCase();
+  if (!resetEmail) { $("reset-msg").textContent = "Enter your email."; return; }
+  const api = ba().emailOtp;
+  const { error } = api.requestPasswordReset
+    ? await api.requestPasswordReset({ email: resetEmail })
+    : await api.sendVerificationOtp({ email: resetEmail, type: "forget-password" });
+  if (error) { $("reset-msg").textContent = msgOf(error, "Could not send the code."); return; }
+  $("reset-msg").textContent = "";
+  $("reset-step2").hidden = false;
+  $("reset-send").hidden = true;
+  $("reset-code").focus();
+});
+$("reset-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if ($("reset-step2").hidden) return $("reset-send").click();
+  const password = $("reset-new").value;
+  if (password !== $("reset-confirm").value) { $("reset-msg").textContent = "The passwords do not match."; return; }
+  const { error } = await ba().emailOtp.resetPassword({ email: resetEmail, otp: $("reset-code").value.trim(), password });
+  if (error) { $("reset-msg").textContent = msgOf(error, "That code didn't work. Check it, or send a new one."); return; }
+  $("reset-dialog").close();
+  toast("Password changed");
+  const { data } = await sb.auth.signInWithPassword({ email: resetEmail, password });
+  if (data?.session) await onSession(data.session, true);
+});
+
+// --- change password (signed in) ---
 $("pw-btn").addEventListener("click", () => {
   $("pw-msg").textContent = "";
   $("pw-form").reset();
@@ -976,18 +1088,15 @@ $("pw-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const cur = $("pw-current").value, nw = $("pw-new").value;
   if (nw !== $("pw-confirm").value) { $("pw-msg").textContent = "The new passwords do not match."; return; }
-  // The Supabase-style adapter does not change passwords; Neon Auth (Better Auth) does it with the current password.
-  const ba = sb.auth?._betterAuth || sb.auth?.betterAuth;
-  if (!ba?.changePassword) { $("pw-msg").textContent = "Password change isn't available here. Ask the admin to reset it."; return; }
-  const res = await ba.changePassword({ currentPassword: cur, newPassword: nw, revokeOtherSessions: true });
-  if (res?.error) { $("pw-msg").textContent = res.error.message || "Could not change the password."; return; }
+  const res = await ba().changePassword({ currentPassword: cur, newPassword: nw, revokeOtherSessions: true });
+  if (res?.error) { $("pw-msg").textContent = msgOf(res.error, "Could not change the password."); return; }
   $("pw-dialog").close();
   toast("Password changed");
 });
 
 // ---------- start ----------
 if (!configured) {
-  showGate("Not connected yet", "Add the Neon Auth URL and Data API URL to web/config.js to connect this dashboard to the database.", false);
+  setGate("not-configured", "Not connected yet", "Add the Neon Auth URL and Data API URL to web/config.js to connect this dashboard to the database.");
 } else {
   sb.auth.onAuthStateChange((_event, session) => onSession(session));
   sb.auth.getSession().then(({ data }) => onSession(data?.session));

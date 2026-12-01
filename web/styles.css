@@ -312,6 +312,12 @@ details.more[open] > summary { margin-bottom: 8px; }
   border-radius: 28px; padding: 36px 32px; max-width: 440px; width: 100%; text-align: center;
   display: grid; gap: 14px; justify-items: center; box-shadow: var(--shadow-md);
 }
+.gate-actions { display: grid; gap: 10px; justify-items: center; }
+.verify-form { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: center; width: 100%; }
+.verify-form input { width: 9em; text-align: center; letter-spacing: .3em; font-size: 1.1rem; padding: 9px 11px; border: 1px solid var(--border-2); border-radius: var(--radius-sm); background: var(--bg); font-variant-numeric: tabular-nums; }
+.verify-form .error, .verify-form .link-btn { flex-basis: 100%; text-align: center; }
+.stack { display: grid; gap: 12px; }
+.push-left { margin-right: auto; }
 .gate-card h2 { font-size: 1.6rem; font-weight: 600; font-variation-settings: 'wdth' 125; }
 
 /* ---------- dialogs ---------- */

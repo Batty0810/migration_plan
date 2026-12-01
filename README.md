@@ -52,12 +52,12 @@ in the plan), which turns on the **My customers** filter.
    npm run db:migrate   # tables, then access rules once Neon Auth is enabled
    npm run db:seed      # first admin (from .env.local) and the Nymbis attendee list
    ```
-4. **Users.** The first admin creates their own sign-in in the Neon Console (Auth > Users) with the same
-   email as ADMIN_EMAIL. Everyone else is added on the dashboard's Admin tab: *Add person* puts them on the
-   access list and creates their sign-in with a temporary password; *Reset password* and *Remove* are there too.
-   Neon Auth's admin role follows the dashboard role automatically (`db/migrations/003_signins.sql`).
-5. **Neon Auth domains.** In Neon Console > Auth > Configuration, add `https://batty0810.github.io` as a trusted
-   domain, and turn off public sign-up (accounts are created by the admin).
+4. **Users.** Add people on the dashboard's Admin tab. Each person either sets up their own account from the
+   sign-in screen (*First time? Set up your account*, confirmed by a 6-digit code emailed by Neon Auth) or the
+   admin creates their sign-in with a temporary password. Either way, data only shows once the email is
+   confirmed **and** on the access list (`db/migrations/004_verified_email.sql`), because Neon Auth lets anyone
+   sign up. *Forgot password?* on the sign-in screen resets by emailed code.
+5. **Neon Auth domains.** In Neon Console > Auth > Configuration, add `https://batty0810.github.io` as a trusted domain.
 
 ## Updating the plan
 

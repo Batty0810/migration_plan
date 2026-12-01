@@ -83,7 +83,17 @@
             <span class="eyebrow">Phoenix POD migration</span>
             <h2 id="gate-title">Sign in to continue</h2>
             <p id="gate-text" class="muted">This dashboard is only available to approved Nymbis users.</p>
-            <button id="gate-btn" class="btn btn-primary" type="button">Sign in</button>
+            <div id="gate-signin" class="gate-actions">
+              <button id="gate-btn" class="btn btn-primary" type="button">Sign in</button>
+              <button id="setup-btn" class="btn btn-outline" type="button">First time? Set up your account</button>
+            </div>
+            <form id="verify-form" class="verify-form" hidden>
+              <input id="verify-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="Code" aria-label="6-digit code from the email">
+              <button class="btn btn-primary" type="submit">Confirm</button>
+              <p id="verify-msg" class="error" role="alert"></p>
+              <button id="verify-resend" class="link-btn" type="button">Send a new code</button>
+            </form>
+            <button id="gate-signout" class="link-btn" type="button" hidden>Sign out</button>
           </div>
         </section>
 
@@ -219,8 +229,44 @@
       <label>Password <input id="login-password" type="password" required autocomplete="current-password"></label>
       <p id="login-error" class="error" role="alert"></p>
       <div class="dialog-actions">
+        <button type="button" class="link-btn push-left" id="forgot-btn">Forgot password?</button>
         <button type="button" class="btn btn-ghost" id="login-cancel">Cancel</button>
         <button type="submit" class="btn btn-primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="setup-dialog">
+    <form id="setup-form" method="dialog">
+      <h2>Set up your account</h2>
+      <p class="muted">Use your Nymbis email. We'll email you a code to confirm it's yours.</p>
+      <label>Full name <input name="name" required autocomplete="name"></label>
+      <label>Email <input name="email" type="email" required autocomplete="username" placeholder="name@nymbis.cloud"></label>
+      <label>Password <input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
+      <label>Confirm password <input name="confirm" type="password" required minlength="10" autocomplete="new-password"></label>
+      <p id="setup-msg" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="setup-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="reset-dialog">
+    <form id="reset-form" method="dialog">
+      <h2>Reset your password</h2>
+      <label>Email <input id="reset-email" type="email" required autocomplete="username"></label>
+      <button type="button" class="btn btn-primary" id="reset-send">Email me a code</button>
+      <div id="reset-step2" class="stack" hidden>
+        <p class="muted">Enter the 6-digit code from the email and choose a new password.</p>
+        <label>Code <input id="reset-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <label>New password <input id="reset-new" type="password" minlength="10" autocomplete="new-password"></label>
+        <label>Confirm new password <input id="reset-confirm" type="password" minlength="10" autocomplete="new-password"></label>
+      </div>
+      <p id="reset-msg" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="reset-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save password</button>
       </div>
     </form>
   </dialog>
