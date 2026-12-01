@@ -52,6 +52,9 @@ in the plan), which turns on the **My customers** filter.
    npm run db:migrate   # tables, then access rules once Neon Auth is enabled
    npm run db:seed      # first admin (from .env.local) and the Nymbis attendee list
    ```
+   After any migration, refresh the Data API schema cache (Neon console > Data API > **Refresh schema cache**).
+   Neon's Data API does not pick up new tables or functions on its own, and the dashboard reports
+   "Could not find the function ... in the schema cache" until you do.
 4. **Users.** Add people on the dashboard's Admin tab. Each person either sets up their own account from the
    sign-in screen (*First time? Set up your account*, confirmed by a 6-digit code emailed by Neon Auth) or the
    admin creates their sign-in with a temporary password. Either way, data only shows once the email is

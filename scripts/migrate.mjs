@@ -10,6 +10,7 @@ try {
     name text primary key, applied_at timestamptz not null default now())`);
   const done = new Set((await db.query("select name from schema_migrations")).rows.map((r) => r.name));
   let pending = false;
+  let applied = 0;
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
   for (const f of files) {
     if (done.has(f)) continue;
@@ -30,6 +31,7 @@ try {
       await db.query("insert into schema_migrations (name) values ($1)", [f]);
       await db.query("commit");
       console.log("done");
+      applied++;
     } catch (e) {
       await db.query("rollback");
       console.log("FAILED");
@@ -37,6 +39,10 @@ try {
     }
   }
   console.log(pending ? "Some migrations are still pending (see above)." : "Database is up to date.");
+  if (applied) {
+    console.log("\nNow refresh the Data API schema cache so the dashboard sees the changes:");
+    console.log("  Neon console > your branch > Data API > Refresh schema cache");
+  }
 } finally {
   await db.end();
 }
