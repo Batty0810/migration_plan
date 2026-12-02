@@ -27,6 +27,12 @@ const icon = (name, cls = "ico ico-sm") => `<svg class="${cls}" aria-hidden="tru
 const pct = (n) => `${Math.round(n * 100)}%`;
 /** "Mrs Atreya Christiany" and "atreya christiany" are the same person: ignore titles, case and extra spaces. */
 const nameKey = (s) => String(s || "").toLowerCase().replace(/^\s*(mr|mrs|ms|miss|dr|prof)\.?\s+/, "").replace(/\s+/g, " ").trim();
+/** Gives up on a database call that hangs (e.g. a stalled sign-in token after the laptop slept) instead of waiting forever. */
+const STALL_MSG = "No answer from the server. Your sign-in may have lapsed: reload the page (Ctrl+F5) and try again.";
+function withTimeout(promise, ms = 20000) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => (t = setTimeout(() => rej(new Error(STALL_MSG)), ms)))]).finally(() => clearTimeout(t));
+}
 const plural = (n, one, many = one + "s") => `${n.toLocaleString("en-ZA")} ${n === 1 ? one : many}`;
 const fmtN = (n) => Number(n || 0).toLocaleString("en-ZA");
 const pad = (n) => String(n).padStart(2, "0");
@@ -683,7 +689,8 @@ $("customer-list").addEventListener("click", async (ev) => {
   } else if (act === "delete-meeting") {
     const id = +btn.closest("form").dataset.mid;
     if (!confirm("Delete this meeting? Its notes will be lost.")) return;
-    const { error } = await sb.from("meetings").delete().eq("id", id);
+    let error;
+    try { ({ error } = await withTimeout(sb.from("meetings").delete().eq("id", id))); } catch (e) { error = e; }
     if (error) return toast(`Could not delete: ${error.message}`, true);
     c.meetings = c.meetings.filter((m) => m.id !== id);
     state.meetings = state.meetings.filter((m) => m.id !== id);
@@ -703,12 +710,21 @@ $("customer-list").addEventListener("submit", async (ev) => {
     meeting_at: new Date(`${f.date}T${f.time}`).toISOString(),
   };
   const id = +form.dataset.mid || null;
-  form.querySelector("[type=submit]").disabled = true;
-  const q = id ? sb.from("meetings").update(row).eq("id", id) : sb.from("meetings").insert(row);
-  const { data, error } = await q.select("id,customer_id,attendee,meeting_at,status,notes,created_by,updated_by,updated_at").single();
-  if (error) {
-    err.textContent = `Could not save: ${error.message}`;
-    form.querySelector("[type=submit]").disabled = false;
+  const btn = form.querySelector("[type=submit]");
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+  err.textContent = "";
+  let data, error;
+  try {
+    const q = id ? sb.from("meetings").update(row).eq("id", id) : sb.from("meetings").insert(row);
+    ({ data, error } = await withTimeout(q.select("id,customer_id,attendee,meeting_at,status,notes,created_by,updated_by,updated_at").single()));
+  } catch (e) {
+    error = e;
+  }
+  if (error || !data) {
+    err.textContent = `Could not save: ${error?.message || "the meeting wasn't returned. Reload the page and check whether it saved."}`;
+    btn.disabled = false;
+    btn.textContent = "Save";
     return;
   }
   c.meetings = c.meetings.filter((m) => m.id !== data.id).concat(data);
